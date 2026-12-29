@@ -25,6 +25,11 @@ checks need a logged-in session with a display.
 - `make measure LOOK="8 100 100"` measures CPU and memory for a glyph size,
   glow and speed. It uses the bundle as built and does not rebuild it, and
   runs the same slice as `make test`; the JSON line names it.
+- `build/check "$PWD/build/Matrix v1.saver" render <png> <size> <glow> <width>
+  <height> <ticks>` saves one frame of seeded rain, the same in every build, and
+  prints the page's time per tick and its renderer. Render two builds and diff
+  the images per channel to judge a renderer change; wrap the run in the shared
+  lock like the other checks.
 - `make install` copies the built saver to `~/Library/Screen Savers`.
 
 ## What the offscreen host establishes

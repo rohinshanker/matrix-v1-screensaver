@@ -5,6 +5,8 @@
 //   check <bundle> thumbnail <png>         draw the picture for thumbnail.tiff
 //   check <bundle> hold <seconds> <size> <glow> <speed>
 //                                          run a three-display Mac's copies for measure.py
+//   check <bundle> render <png> <size> <glow> <width> <height> <ticks>
+//                                          save one seeded frame to compare renderers
 #import <ScreenSaver/ScreenSaver.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
@@ -1338,6 +1340,52 @@ static void Hold(Class probe, NSArray<NSString *> *arguments) {
   CloseWindows();
 }
 
+// One seeded frame for comparing renderers: every build draws the same rain at
+// the same tick. Saves the canvas and prints the page's time per tick.
+static void Render(Class probe, NSArray<NSString *> *arguments) {
+  Check(arguments.count == 6, @"render needs <png> <size> <glow> <width> <height> <ticks>");
+  Store(@{
+    MatrixV1GlyphSizeKey: @(arguments[1].integerValue),
+    MatrixV1GlowKey: @(arguments[2].integerValue),
+    MatrixV1SpeedKey: @100,
+    MatrixV1ColoursKey: @[@"green"],
+  });
+  MatrixV1View *view = MakeCopy(probe, NSMakeSize(arguments[3].doubleValue,
+                                                  arguments[4].doubleValue), NO, @1);
+  Start(view);
+  WKWebView *web = Web(view);
+  WaitFor(^BOOL {
+    return web.URL.isFileURL && !web.loading &&
+           [Evaluate(web, @"typeof advanceMatrix === 'function'") boolValue];
+  }, 8, @"Page did not start");
+  NSString *script = [NSString stringWithFormat:
+      @"(() => { let seed = 8; Math.random = () => {"
+       "  seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);"
+       "  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;"
+       "  return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };"
+       "  dispatchEvent(new Event('resize'));"
+       "  const began = performance.now();"
+       "  for (let i = 0; i < %ld; i++) advanceMatrix();"
+       "  const ms = (performance.now() - began) / %ld;"
+       "  return JSON.stringify({ms, dpr: devicePixelRatio, w: matrix.width, h: matrix.height,"
+       "    renderer: window.matrixRenderer || '2d', url: matrix.toDataURL()}); })()",
+      (long)arguments[5].integerValue, (long)MAX(1, arguments[5].integerValue)];
+  NSDictionary *result = [NSJSONSerialization
+      JSONObjectWithData:[Evaluate(web, script) dataUsingEncoding:NSUTF8StringEncoding]
+                 options:0 error:NULL];
+  NSString *url = result[@"url"];
+  NSData *png = [[NSData alloc] initWithBase64EncodedString:
+      [url substringFromIndex:[url rangeOfString:@","].location + 1] options:0];
+  Check([png writeToFile:arguments[0] atomically:YES], @"Could not save the render");
+  NSString *line =
+      [NSString stringWithFormat:@"render ms_per_tick=%.3f scale=%@ canvas=%@x%@ %@",
+                                 [result[@"ms"] doubleValue], result[@"dpr"], result[@"w"],
+                                 result[@"h"], result[@"renderer"]];
+  printf("%s\n", line.UTF8String);
+  fflush(stdout);
+  CloseWindows();
+}
+
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
     Check(argc >= 2, @"Pass the absolute path to the saver bundle");
@@ -1367,6 +1415,8 @@ int main(int argc, const char *argv[]) {
       Thumbnail(probe, arguments);
     } else if ([mode isEqual:@"hold"]) {
       Hold(probe, arguments);
+    } else if ([mode isEqual:@"render"]) {
+      Render(probe, arguments);
     } else {
       Check([mode isEqual:@"check"], [@"Unknown mode " stringByAppendingString:mode]);
       CheckHiddenCopies(probe);
