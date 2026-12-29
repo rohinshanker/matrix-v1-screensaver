@@ -94,7 +94,8 @@ evaluation.
 
 The Renderers group draws 20 ticks of the same seeded rain, glow 100, with
 each renderer and compares them pixel by pixel; a pixel's difference is its
-largest channel difference. Measured on an M1-generation Apple silicon Mac, with the bounds it asserts:
+largest channel difference. Measured on an M1-generation Apple silicon Mac,
+with the bounds it asserts:
 
 | Look | Canvas | Over 2 levels (bound) | Over 32 levels (bound) | Largest |
 | --- | --- | --- | --- | --- |
@@ -188,10 +189,10 @@ screen. macOS can start a copy before its window is on a display: that copy
 holds no colour back, since nothing shows it, and picks again when it
 reaches, changes or leaves a display.
 
-On macOS 26 the real host ran five to eight copies on a three-display
-Mac (its log of 2026-12-28): three or four on one display and one or
-two on each of the others, every one already on its display when it
-started. Copies on one display share its colour instead of using colours up;
+On macOS 26 the real host ran five to eight copies on a three-display Mac
+(its log of 2026-12-28): three or four on one display and one or two on each
+of the others, every one already on its display when it started. Copies on
+one display share its colour instead of using colours up;
 in that log the three displays always differed with three colours ticked. To
 see what the real host did after an activation:
 
@@ -282,8 +283,8 @@ use the `Characters` array of ids; missing or unusable selections enable all nin
 ## CPU and memory
 
 `make measure` starts a fresh host with eight copies, the most the real host
-was seen to run with three displays, in windows of 1512 × 982 (four) and 1920 × 1080
-(four) at 2×, lets them settle for 6 s, then reads CPU time over
+was seen to run with three displays, in windows of 1512 × 982 (four) and
+1920 × 1080 (four) at 2×, lets them settle for 6 s, then reads CPU time over
 20 s and the group memory footprint for the host and its own WebKit services.
 Close other heavy work first. CPU time includes the WebKit GPU process but
 says nothing about GPU power. Each command the sampler runs has 10 s, the host
@@ -296,8 +297,8 @@ To compare two builds, alternate them and give both the same check host:
 a run whose drawing copies fall short of the speed setting's frames a second
 when the others at that look hold it: something else had the CPU.
 
-Reference figures for eight copies on the arm64 slice of an M1-generation Apple silicon Mac,
-2026-12-28, while it ran other work (load average 6 to 8 at each
+Reference figures for eight copies on the arm64 slice of an M1-generation Apple
+silicon Mac, 2026-12-28, while it ran other work (load average 6 to 8 at each
 start). "2D" is version 1.0, which drew every copy on a 2D canvas. "WebGL2" is
 version 1.1 with every copy drawing, and "one visible" is 1.1 with one visible
 copy on each display and five yielding (`VISIBLE=one`). The builds alternated,
