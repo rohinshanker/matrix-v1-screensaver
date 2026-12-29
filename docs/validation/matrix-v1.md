@@ -57,10 +57,10 @@ displays" for what the real host did.
 - Never post a distributed notification. A posted `com.apple.screensaver.*` or
   unlock name reaches every saver on the Mac. The host calls the view's handler
   directly instead.
-- The test subclass replaces three things the view reads from its
-  surroundings: the age of the last input, the settings store (kept in memory)
-  and the display key. The real saver's settings are never read or written,
-  and a run leaves nothing in `~/Library/Preferences`.
+- The test subclass replaces four things the view reads from its
+  surroundings: the age of the last input, the settings store (kept in memory),
+  the display key and visibility. The real saver's settings are never read or
+  written, and a run leaves nothing in `~/Library/Preferences`.
 - Do not evaluate JavaScript during the cadence run. A query can wake a
   suspended page and hide a freeze.
 - Savers share one host process, so Objective-C class names must be unique to
@@ -87,6 +87,8 @@ displays" for what the real host did.
   | Skip the reload after a lost renderer | Full-size |
   | Release on a single input, release previews, or keep input from before a repeat start | Full-size or Preview |
   | Evaluate nothing in `-animateOneFrame` | Full-size: "Rain froze" |
+  | Ignore visibility; ignore the one-second grace; suppress without another visible copy; suppress previews | Hidden copies: pure visibility rule (each break checked separately) |
+  | Never resume a suppressed copy; delay resumption | Hidden copies: fallback must resume immediately (each break checked separately) |
   | Any single change to the rain rules, glow weights, compositing order or settings parsing in `page/matrix.js` | `tests/matrix.test.js` |
 
 ## Colours across displays
@@ -121,11 +123,49 @@ see what the real host did after an activation:
 ```
 
 Each started copy logs
-`start display=<key> colour=<name> shared=<0|1> preview=<0|1>`. Copies with
+`start display=<key> colour=<name> shared=<0|1> preview=<0|1> visible=<0|1>`. Copies with
 the same display key must show the same colour, and different keys different
 colours while enough colours are ticked; with `shared=1` every copy must show
 the same one. `display=(null)` means the
 copy was on no display when it started; a second line follows once it is.
+
+## Hidden copies
+
+Every start creates a page immediately. A full-size animating copy releases
+its web view after one continuous second hidden, measured with system uptime,
+only while another animating copy on its display reports visible. It stays
+black and animating, retains its colour and display membership, and continues
+checking input, settings and display changes. The next frame recreates its
+page immediately when it becomes visible or no other copy reports visible.
+Previews and copies on no display always draw. When visibility is unavailable
+(all copies report hidden), every copy draws as before.
+
+The overridable `matrixIsVisible` reads `NSWindowOcclusionStateVisible`.
+The probe supplies visibility explicitly, defaulting to hidden. `Hidden copies`
+checks the pure rule and real WebKit transitions, unchanged colours, a short
+hidden blip, fallback, swaps, previews, isolated displays, restart and settings.
+A retained removed page's tick counter must stop advancing.
+
+Transitions log `drawing=<0|1> visible=<0|1> display=<key>`. About one second
+after starting, each copy logs its window's raw `occlusionState`,
+`isOnActiveSpace`, `isVisible`, level and number. These distinguish the window
+properties the host actually reports from the visibility hook used by tests.
+
+`make measure VISIBLE=one` models one visible copy per display and five hidden
+copies. Plain `make measure` keeps all eight drawing, with none reporting
+visible. The JSON names the mode as `visible` (`none` or `one`); a suppressed
+copy reports zero frames per second. Both modes sample after the same settling
+period and use the same eight sizes and displays. Do not compare them to the
+older reference figures as if those had been remeasured.
+
+For one real showing on three displays, read the lifecycle log above. Group
+start and window diagnostic lines by copy pointer and display key. Look for
+one or more visible copies per display, followed after the grace by
+`drawing=0 visible=0` only for hidden copies on that display. Visible copies
+must keep drawing; switching visibility must produce `drawing=1` at the next
+frame with the same colour. If every copy reports hidden, expect no suppression
+and the former workload. Check the three displays still fill with moving rain;
+the offscreen host cannot establish the real host's visibility reporting.
 
 ## Settings
 

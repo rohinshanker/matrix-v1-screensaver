@@ -34,6 +34,15 @@ static NSNumber *Stepped(id stored, NSNumber *fallback, double low, double high,
   return @((NSInteger)fmin(high, fmax(low, round(value / step) * step)));
 }
 
+/// Known names in canonical menu order, without duplicates.
+static NSArray<NSString *> *KnownNames(id list, NSArray<NSString *> *names) {
+  NSMutableArray<NSString *> *known = [NSMutableArray array];
+  if ([list isKindOfClass:NSArray.class]) {
+    for (NSString *name in names) if ([list containsObject:name]) [known addObject:name];
+  }
+  return known;
+}
+
 /// Whether two display numbers match. Nil is a copy that is on no display.
 static BOOL SameDisplay(NSNumber *a, NSNumber *b) {
   return a == b || [a isEqual:b];
@@ -73,6 +82,21 @@ static NSColor *ColourFromHex(NSString *hex) {
     [self show:[MatrixV1View matrixSettingsFromDefaults:defaults]];
   }
   return self;
+}
+
+static NSArray<NSString *> *Chosen(NSArray<NSString *> *names,
+                                  NSDictionary<NSString *, NSButton *> *boxes) {
+  NSMutableArray<NSString *> *chosen = [NSMutableArray array];
+  for (NSString *name in names) {
+    if (boxes[name].state == NSControlStateValueOn) [chosen addObject:name];
+  }
+  return chosen;
+}
+
+static void ShowChosen(NSDictionary<NSString *, NSButton *> *boxes, NSArray<NSString *> *names) {
+  for (NSString *name in boxes) {
+    boxes[name].state = [names containsObject:name] ? NSControlStateValueOn : NSControlStateValueOff;
+  }
 }
 
 static NSTextField *Label(NSString *text) {
@@ -128,7 +152,7 @@ static NSTextField *Label(NSString *text) {
   for (NSString *name in [MatrixV1View matrixColourNames]) {
     NSButton *box = [NSButton checkboxWithTitle:[MatrixV1View matrixTitleForColour:name]
                                          target:self
-                                         action:@selector(colourToggled:)];
+                                         action:@selector(selectionToggled:)];
     box.identifier = [@"Colour-" stringByAppendingString:name];
     NSView *swatch = [[NSView alloc] init];
     swatch.wantsLayer = YES;
@@ -172,7 +196,7 @@ static NSTextField *Label(NSString *text) {
     for (NSUInteger column = 0; column < 3; column++) {
       NSUInteger index = row * 3 + column;
       NSButton *box = [NSButton checkboxWithTitle:titles[index] target:self
-                                          action:@selector(characterToggled:)];
+                                          action:@selector(selectionToggled:)];
       box.identifier = [@"Characters-" stringByAppendingString:names[index]];
       characters[names[index]] = box;
       [boxes addObject:box];
@@ -232,14 +256,8 @@ static NSTextField *Label(NSString *text) {
     _sliders[key].doubleValue = [settings[key] doubleValue];
     [self sliderMoved:_sliders[key]];
   }
-  for (NSString *name in _colours) {
-    BOOL chosen = [settings[MatrixV1ColoursKey] containsObject:name];
-    _colours[name].state = chosen ? NSControlStateValueOn : NSControlStateValueOff;
-  }
-  for (NSString *name in _characters) {
-    _characters[name].state = [settings[MatrixV1CharactersKey] containsObject:name]
-        ? NSControlStateValueOn : NSControlStateValueOff;
-  }
+  ShowChosen(_colours, settings[MatrixV1ColoursKey]);
+  ShowChosen(_characters, settings[MatrixV1CharactersKey]);
   for (NSString *key in _switches) {
     _switches[key].state = [settings[key] boolValue] ? NSControlStateValueOn
                                                      : NSControlStateValueOff;
@@ -254,29 +272,14 @@ static NSTextField *Label(NSString *text) {
   _values[slider.identifier].stringValue = [NSString stringWithFormat:@"%ld%@", (long)value, unit];
 }
 
-- (NSArray<NSString *> *)chosenColours {
-  NSMutableArray<NSString *> *chosen = [NSMutableArray array];
-  for (NSString *name in [MatrixV1View matrixColourNames]) {
-    if (_colours[name].state == NSControlStateValueOn) [chosen addObject:name];
+/// Each selection must retain at least one ticked box.
+- (void)selectionToggled:(NSButton *)box {
+  NSDictionary<NSString *, NSButton *> *boxes =
+      [_colours.allValues containsObject:box] ? _colours : _characters;
+  for (NSButton *candidate in boxes.allValues) {
+    if (candidate.state == NSControlStateValueOn) return;
   }
-  return chosen;
-}
-
-/// The rain needs a colour, so the last ticked box stays ticked.
-- (void)colourToggled:(NSButton *)box {
-  if (![self chosenColours].count) box.state = NSControlStateValueOn;
-}
-
-- (NSArray<NSString *> *)chosenCharacters {
-  NSMutableArray<NSString *> *chosen = [NSMutableArray array];
-  for (NSString *name in [MatrixV1View matrixCharacterNames]) {
-    if (_characters[name].state == NSControlStateValueOn) [chosen addObject:name];
-  }
-  return chosen;
-}
-
-- (void)characterToggled:(NSButton *)box {
-  if (![self chosenCharacters].count) box.state = NSControlStateValueOn;
+  box.state = NSControlStateValueOn;
 }
 
 - (void)restoreDefaults:(__unused id)sender {
@@ -292,8 +295,9 @@ static NSTextField *Label(NSString *text) {
   for (NSString *key in _switches) {
     [_defaults setBool:_switches[key].state == NSControlStateValueOn forKey:key];
   }
-  [_defaults setObject:[self chosenColours] forKey:MatrixV1ColoursKey];
-  [_defaults setObject:[self chosenCharacters] forKey:MatrixV1CharactersKey];
+  [_defaults setObject:Chosen([MatrixV1View matrixColourNames], _colours) forKey:MatrixV1ColoursKey];
+  [_defaults setObject:Chosen([MatrixV1View matrixCharacterNames], _characters)
+                forKey:MatrixV1CharactersKey];
   [_defaults synchronize];
   [NSNotificationCenter.defaultCenter postNotificationName:MatrixV1SettingsChanged object:nil];
   [self close];
@@ -319,6 +323,8 @@ static NSTextField *Label(NSString *text) {
   WKWebView *_webView;
   NSURL *_page;
   BOOL _framePending;
+  NSTimeInterval _hiddenSince;
+  NSTimeInterval _diagnosticAt;
   NSTimeInterval _inputBoundary;
   BOOL _sawInput;
   // What the running page was started with.
@@ -368,18 +374,9 @@ static NSTextField *Label(NSString *text) {
     id value = stored(key);
     return @([([value isKindOfClass:NSNumber.class] ? value : fallback[key]) boolValue]);
   };
-  id list = stored(MatrixV1ColoursKey);
-  NSMutableArray<NSString *> *colours = [NSMutableArray array];
-  for (NSString *name in [self matrixColourNames]) {
-    if ([list isKindOfClass:NSArray.class] && [list containsObject:name]) [colours addObject:name];
-  }
-  id characterList = stored(MatrixV1CharactersKey);
-  NSMutableArray<NSString *> *characters = [NSMutableArray array];
-  for (NSString *name in [self matrixCharacterNames]) {
-    if ([characterList isKindOfClass:NSArray.class] && [characterList containsObject:name]) {
-      [characters addObject:name];
-    }
-  }
+  NSArray<NSString *> *colours = KnownNames(stored(MatrixV1ColoursKey), [self matrixColourNames]);
+  NSArray<NSString *> *characters =
+      KnownNames(stored(MatrixV1CharactersKey), [self matrixCharacterNames]);
   return @{
     MatrixV1CharactersKey: characters.count ? characters : fallback[MatrixV1CharactersKey],
     MatrixV1GlyphSizeKey:
@@ -415,6 +412,18 @@ static NSTextField *Label(NSString *text) {
   return [ScreenSaverDefaults defaultsForModuleWithName:kModule];
 }
 
++ (BOOL)matrixShouldDrawPreview:(BOOL)preview
+                    hasDisplay:(BOOL)hasDisplay
+                       visible:(BOOL)visible
+                 secondsHidden:(NSTimeInterval)secondsHidden
+                anotherVisible:(BOOL)anotherVisible {
+  return preview || !hasDisplay || visible || secondsHidden < 1 || !anotherVisible;
+}
+
+- (BOOL)matrixIsVisible {
+  return (self.window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+}
+
 - (NSNumber *)matrixDisplayKey {
   return self.window.screen.deviceDescription[@"NSScreenNumber"];
 }
@@ -424,7 +433,7 @@ static NSTextField *Label(NSString *text) {
 + (NSDictionary<NSNumber *, NSString *> *)matrixTakenColours {
   NSMutableDictionary<NSNumber *, NSString *> *taken = [NSMutableDictionary dictionary];
   for (MatrixV1View *copy in Copies()) {
-    // Only a copy that is drawing has a colour.
+    // Animating copies retain their colour while their page is suppressed.
     if (copy->_matrixColour && copy->_display) taken[copy->_display] = copy->_matrixColour;
   }
   return taken;
@@ -453,7 +462,7 @@ static NSTextField *Label(NSString *text) {
 }
 
 - (void)matrixSettingsChanged:(__unused NSNotification *)notification {
-  if (_webView) [self startAnimation];
+  if (self.isAnimating) [self startAnimation];
 }
 
 #pragma mark Lifecycle
@@ -481,9 +490,17 @@ static NSTextField *Label(NSString *text) {
   NSDictionary<NSString *, id> *settings =
       [MatrixV1View matrixSettingsFromDefaults:[self matrixDefaults]];
   NSNumber *display = [self matrixDisplayKey];
-  if (_webView) {
+  if (self.isAnimating) {
     // A running copy keeps its page, and so its colour, unless something changed.
-    if ([settings isEqual:_settings] && SameDisplay(display, _display)) return;
+    if ([settings isEqual:_settings] && SameDisplay(display, _display)) {
+      if (!_webView) {
+        _hiddenSince = [self matrixIsVisible] ? 0 : NSProcessInfo.processInfo.systemUptime;
+        [self matrixCreatePage];
+        os_log(Log(), "%p drawing=1 visible=%d display=%{public}@", self,
+               [self matrixIsVisible], _display);
+      }
+      return;
+    }
     [self stopAnimation];
   }
   _settings = settings;
@@ -494,8 +511,10 @@ static NSTextField *Label(NSString *text) {
                          : [MatrixV1View matrixColourFrom:choices
                                                forDisplay:display
                                                     taken:[MatrixV1View matrixTakenColours]];
-  os_log(Log(), "%p start display=%{public}@ colour=%{public}@ shared=%d preview=%d", self,
-         display, _matrixColour, shared, self.isPreview);
+  os_log(Log(), "%p start display=%{public}@ colour=%{public}@ shared=%d preview=%d visible=%d", self,
+         display, _matrixColour, shared, self.isPreview, [self matrixIsVisible]);
+  _hiddenSince = [self matrixIsVisible] ? 0 : NSProcessInfo.processInfo.systemUptime;
+  _diagnosticAt = NSProcessInfo.processInfo.systemUptime + 1;
 
   // macOS hosts the view in a window that WebKit considers occluded, which
   // throttles page timers. Drive the page from ScreenSaverView's timer.
@@ -513,6 +532,11 @@ static NSTextField *Label(NSString *text) {
         suspensionBehavior:NSNotificationSuspensionBehaviorDeliverImmediately];
   }
 
+  [self matrixCreatePage];
+}
+
+- (void)matrixCreatePage {
+  NSDictionary<NSString *, id> *settings = _settings;
   NSDictionary<NSString *, id> *look = @{
     @"scripts": settings[MatrixV1CharactersKey],
     @"size": settings[MatrixV1GlyphSizeKey],
@@ -572,7 +596,15 @@ static NSTextField *Label(NSString *text) {
 }
 
 - (void)animateOneFrame {
-  if (!_webView) return;
+  if (!self.isAnimating) return;
+  NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+  if (_diagnosticAt && now >= _diagnosticAt) {
+    NSWindow *window = self.window;
+    os_log(Log(), "%p window occlusionState=%lu isOnActiveSpace=%d isVisible=%d level=%ld number=%ld",
+           self, (unsigned long)window.occlusionState, window.isOnActiveSpace, window.isVisible,
+           (long)window.level, (long)window.windowNumber);
+    _diagnosticAt = 0;
+  }
   if ([self matrixShouldReleaseAt:NSProcessInfo.processInfo.systemUptime]) {
     [self stopAnimation];
     return;
@@ -582,6 +614,28 @@ static NSTextField *Label(NSString *text) {
     [self startAnimation];
     return;
   }
+  BOOL visible = [self matrixIsVisible];
+  if (visible) _hiddenSince = 0;
+  else if (!_hiddenSince) _hiddenSince = now;
+  BOOL anotherVisible = NO;
+  for (MatrixV1View *copy in Copies()) {
+    if (copy != self && copy.isAnimating && SameDisplay(_display, [copy matrixDisplayKey]) &&
+        [copy matrixIsVisible]) {
+      anotherVisible = YES;
+      break;
+    }
+  }
+  BOOL draw = [MatrixV1View matrixShouldDrawPreview:self.isPreview
+                                      hasDisplay:_display != nil
+                                         visible:visible
+                                   secondsHidden:visible ? 0 : now - _hiddenSince
+                                  anotherVisible:anotherVisible];
+  if (draw != (_webView != nil)) {
+    if (draw) [self matrixCreatePage];
+    else [self matrixRemovePage];
+    os_log(Log(), "%p drawing=%d visible=%d display=%{public}@", self, draw, visible, _display);
+  }
+  if (!_webView) return;
   // Only one frame may be in flight, even during slow loads or a restart.
   if (_webView.loading || _framePending) return;
   _framePending = YES;
@@ -615,18 +669,27 @@ static NSTextField *Label(NSString *text) {
 }
 
 - (void)stopAnimation {
-  if (!_webView) return;
+  if (!self.isAnimating) return;
   os_log(Log(), "%p stop", self);
   [NSDistributedNotificationCenter.defaultCenter removeObserver:self
                                                           name:kScreenUnlocked
                                                         object:nil];
+  [self matrixRemovePage];
+  _matrixColour = nil;
+  [super stopAnimation];
+}
+
+- (void)matrixRemovePage {
   [_webView setNavigationDelegate:nil];
   [_webView stopLoading];
   [_webView removeFromSuperview];
   _webView = nil;
   _framePending = NO;
-  _matrixColour = nil;
-  [super stopAnimation];
+}
+
+- (void)drawRect:(NSRect)rect {
+  [NSColor.blackColor setFill];
+  NSRectFill(rect);
 }
 
 // Leave input handling to the screen saver host.

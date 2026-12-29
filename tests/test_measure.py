@@ -119,10 +119,10 @@ class Recorder:
     def sleep(self, seconds):
         self.now += seconds
 
-    def measure(self):
+    def measure(self, visible="none"):
         return measure.measure("arm64", "check", "Matrix v1.saver", ["34", "100", "100"],
                                popen=self.popen, run=self.run, sleep=self.sleep,
-                               clock=lambda: self.now, timer=self.timer)
+                               clock=lambda: self.now, timer=self.timer, visible=visible)
 
 
 class ParserTest(unittest.TestCase):
@@ -158,7 +158,7 @@ class MeasureTest(unittest.TestCase):
     def test_reports_steady_cpu_memory_and_frame_rates(self):
         recorder = Recorder(FakeHost(self.LINES))
         self.assertEqual(recorder.measure(), {
-            "architecture": "arm64", "look": "34 100 100", "processes": 3, "cpu_cores": 0.2,
+            "architecture": "arm64", "visible": "none", "look": "34 100 100", "processes": 3, "cpu_cores": 0.2,
             "footprint_mb": 400.0, "frames_per_second": [9.98, 9.97, 9.99, 10.0],
         })
         self.assertEqual(recorder.launch, ["arch", "-arm64", "check", "Matrix v1.saver", "hold",
@@ -171,6 +171,13 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(watchdog.seconds, 71)
         self.assertTrue(watchdog.started and watchdog.cancelled)
         self.assertFalse(recorder.host.killed)
+
+    def test_visibility_mode(self):
+        recorder = Recorder(FakeHost(self.LINES))
+        self.assertEqual(recorder.measure(visible="one")["visible"], "one")
+        self.assertEqual(recorder.launch[-1], "one")
+        with self.assertRaisesRegex(ValueError, "visibility mode"):
+            recorder.measure(visible="invalid")
 
     def test_the_host_outlasts_the_slowest_memory_probe(self):
         slow = measure.PROBE_SECONDS - 0.1
