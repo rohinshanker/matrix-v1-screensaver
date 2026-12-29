@@ -452,8 +452,6 @@ void main() {
 
     constructor(canvas, doc, gl) {
       Object.assign(this, {canvas, doc, gl});
-      // Ask for the context back after a loss; `start` rebuilds on its return.
-      canvas.addEventListener('webglcontextlost', event => event.preventDefault());
       this.setup();
     }
 
@@ -518,7 +516,8 @@ void main() {
       const fbo = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
-      const layer = {texture, fbo, width, height};
+      const complete = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+      const layer = {texture, fbo, width, height, complete};
       this.layers.push(layer);
       return layer;
     }
@@ -571,12 +570,19 @@ void main() {
       this.mips = [];
       this.sums = [];
       this.glares = [];
-      if (!this.glowing) return;
-      for (let k = 1; k <= this.glow.levels; k++) {
+      const levels = this.glowing ? this.glow.levels : 0;
+      for (let k = 1; k <= levels; k++) {
         this.mips[k] = this.layer(k);
         if (k < 2) continue;
         this.sums[k] = this.layer(k);
         this.glares[k] = this.layer(k);
+      }
+      // A failed allocation leaves nothing to draw with. A lost context is
+      // excused: its restore builds everything again.
+      if (gl.isContextLost()) return;
+      const error = gl.getError();
+      if (error !== gl.NO_ERROR || !this.layers.every(layer => layer.complete)) {
+        throw new Error(`The GPU cannot draw the frame (${error})`);
       }
     }
 
@@ -668,19 +674,33 @@ void main() {
    * `page.matrixNative` and calls `page.advanceMatrix()` once per tick,
    * because WebKit throttles timers in the saver's window. A plain browser
    * gets its own timer. `page.matrixGrid` reports the layout as {cols, rows}
-   * and `page.matrixRenderer` names the renderer, 'webgl2' or '2d'.
+   * and `page.matrixRenderer` names the renderer, 'webgl2' or '2d'; a tick
+   * returns the name when it has changed since start or the last report.
    */
   function start(page) {
     const settings = readSettings(page.matrixSettings);
     const bag = buildBag(settings.scripts);
     const canvas = () => page.document.getElementById('matrix');
-    const gpu = GLRenderer.create(canvas(), page.document);
-    const renderer = gpu || new Renderer(canvas(), page.document);
+    let gpu = GLRenderer.create(canvas(), page.document);
+    let renderer = gpu || new Renderer(canvas(), page.document);
     page.matrixRenderer = gpu ? 'webgl2' : '2d';
+    // Ticks a lost GPU context may stay away, about two seconds' worth.
+    const patience = Math.ceil(2 * TICKS_PER_SECOND * settings.speed / 100);
     const scaleNow = () => Math.min(page.devicePixelRatio || 1, MAX_SCALE);
     let rain = null;
     let frame = null;
     let scale = 0;
+    let lostTicks = -1;  // ticks since the GPU context was lost, or -1
+    let reported = null;
+
+    /** Swaps in the 2D renderer on a fresh canvas when the GPU cannot draw. */
+    function fallBack() {
+      canvas().replaceWith(canvas().cloneNode(false));
+      gpu = null;
+      lostTicks = -1;
+      renderer = new Renderer(canvas(), page.document);
+      page.matrixRenderer = '2d';
+    }
 
     function resize() {
       const width = page.innerWidth;
@@ -698,7 +718,13 @@ void main() {
       const rows = Math.max(1, Math.ceil(height / cellH));
       page.matrixGrid = {cols, rows};
       const cellW = width / cols;
-      renderer.resize({width, height, scale, cols, rows, cellW, cellH, settings, bag});
+      try {
+        renderer.resize({width, height, scale, cols, rows, cellW, cellH, settings, bag});
+      } catch (error) {
+        if (!gpu) throw error;
+        fallBack();
+        return resize();
+      }
       rain = new Rain({cols, rows, random: () => Math.random(), bagSize: bag.bag.length});
       frame = {
         lum: new Float32Array(cols * rows), white: new Float32Array(cols * rows),
@@ -709,11 +735,17 @@ void main() {
     }
 
     function advance() {
+      if (gpu && lostTicks >= 0 && ++lostTicks > patience) {
+        fallBack();
+        resize();
+      }
       if (scale !== scaleNow()) resize();
-      if (!rain) return;
-      rain.tick();
-      rain.paint(frame);
-      renderer.draw(frame);
+      if (rain) {
+        rain.tick();
+        rain.paint(frame);
+        renderer.draw(frame);
+      }
+      if (page.matrixRenderer !== reported) return reported = page.matrixRenderer;
     }
 
     page.addEventListener('resize', resize);
@@ -721,12 +753,25 @@ void main() {
     // draws the current frame again, without a tick, before reading it.
     page.matrixRedraw = () => rain && renderer.draw(frame);
     if (gpu) {
+      // Ask for a lost context back and rebuild on its return. Events from a
+      // canvas the 2D renderer has replaced change nothing.
+      canvas().addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        lostTicks = 0;
+      });
       canvas().addEventListener('webglcontextrestored', () => {
-        gpu.setup();
+        if (!gpu) return;
+        lostTicks = -1;
+        try {
+          gpu.setup();
+        } catch {
+          fallBack();
+        }
         resize();
       });
     }
     resize();
+    reported = page.matrixRenderer;
     if (page.matrixNative) {
       page.advanceMatrix = advance;
     } else {

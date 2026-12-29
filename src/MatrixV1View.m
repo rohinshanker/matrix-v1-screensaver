@@ -642,9 +642,14 @@ static NSTextField *Label(NSString *text) {
   __weak MatrixV1View *weakSelf = self;
   __weak WKWebView *source = _webView;
   [_webView evaluateJavaScript:@"window.advanceMatrix?.()"
-             completionHandler:^(__unused id result, __unused NSError *error) {
+             completionHandler:^(id renderer, __unused NSError *error) {
     MatrixV1View *view = weakSelf;
-    if (view && view->_webView == source) view->_framePending = NO;
+    if (!view || view->_webView != source) return;
+    view->_framePending = NO;
+    // A tick returns the renderer's name only when it changed after page start.
+    if ([renderer isKindOfClass:NSString.class]) {
+      os_log(Log(), "%p renderer=%{public}@", (__bridge void *)view, renderer);
+    }
   }];
 }
 

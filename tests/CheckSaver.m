@@ -51,9 +51,9 @@ static id Evaluate(WKWebView *web, NSString *expression) {
   return value;
 }
 
-/// Waits for `view` to log that its page started with `renderer`. Reads only
-/// this process's own log, which needs no permission.
-static void CheckRendererLogged(NSView *view, NSString *renderer) {
+/// Waits for `view` to log, after `since`, that its page draws with `renderer`.
+/// Reads only this process's own log, which needs no permission.
+static void CheckRendererLogged(NSView *view, NSString *renderer, NSDate *since) {
   NSString *line = [NSString stringWithFormat:@"%p renderer=%@", view, renderer];
   WaitFor(^BOOL {
     NSError *error = nil;
@@ -64,7 +64,10 @@ static void CheckRendererLogged(NSView *view, NSString *renderer) {
                                                          @"local.matrix-v1.screensaver"];
     for (OSLogEntry *entry in [store entriesEnumeratorWithOptions:0 position:nil
                                                         predicate:ours error:&error]) {
-      if ([entry.composedMessage isEqual:line]) return YES;
+      if ([entry.date compare:since] != NSOrderedAscending &&
+          [entry.composedMessage isEqual:line]) {
+        return YES;
+      }
     }
     return NO;
   }, 6, [@"Expected the log line " stringByAppendingString:line]);
@@ -272,6 +275,31 @@ static void CheckPage(WKWebView *web, NSString *colour) {
   WaitFor(^BOOL { return [Evaluate(web, @"window.matrixRenderer === 'webgl2'") boolValue]; }, 6,
           @"The page must draw with WebGL2");
   CheckRain(web, colour);
+}
+
+/// Waits for the page of `view` to give way to the 2D renderer, then for green
+/// rain that keeps falling and a log line saying so after `since`.
+static void CheckFellBack(MatrixV1View *view, NSDate *since, NSString *failure) {
+  WKWebView *web = Web(view);
+  WaitFor(^BOOL {
+    return !web.loading && [Evaluate(web, @"window.matrixRenderer === '2d'") boolValue];
+  }, 8, failure);
+  CheckRain(web, @"green");
+  NSString *const frame = @"matrixRedraw(), matrix.toDataURL()";
+  NSString *shown = Evaluate(web, frame);
+  WaitFor(^BOOL { return ![shown isEqual:Evaluate(web, frame)]; }, 5, @"The 2D fallback froze");
+  CheckRendererLogged(view, @"2d", since);
+}
+
+/// Hides WebGL2 from every page `web` loads from now on.
+static void HideWebGL2(WKWebView *web) {
+  [web.configuration.userContentController addUserScript:[[WKUserScript alloc]
+      initWithSource:@"const getContext = HTMLCanvasElement.prototype.getContext;"
+                      "HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {"
+                      "  return kind === 'webgl2' ? null"
+                      "                           : getContext.call(this, kind, ...rest); };"
+       injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+    forMainFrameOnly:YES]];
 }
 
 static NSDictionary *PageSettings(WKWebView *web) {
@@ -531,7 +559,14 @@ static void CheckMode(Class probe, BOOL preview) {
     NSString *restored = Evaluate(web, frame);
     WaitFor(^BOOL { return ![restored isEqual:Evaluate(web, frame)]; }, 5,
             @"Rain froze after the GPU context came back");
+    // A context that stays lost gives way to the 2D canvas after about two
+    // seconds of ticks.
+    NSDate *lostAt = NSDate.date;
+    Evaluate(web, @"matrix.getContext('webgl2').getExtension('WEBGL_lose_context')"
+                   ".loseContext(); void 0");
+    CheckFellBack(view, lostAt, @"A GPU context that stayed lost kept the canvas black");
     // WebKit reports a lost renderer to the delegate, which must load the page again.
+    NSDate *reloadAt = NSDate.date;
     Evaluate(web, @"window.beforeReload = true; void 0");
     [web.navigationDelegate webViewWebContentProcessDidTerminate:web];
     WaitFor(^BOOL {
@@ -539,24 +574,25 @@ static void CheckMode(Class probe, BOOL preview) {
                                             "typeof advanceMatrix === 'function'") boolValue];
     }, 8, @"The page was not loaded again after its process ended");
     CheckPage(web, @"green");
-    CheckRendererLogged(view, @"webgl2");
-    // Where WebGL2 is missing the 2D canvas draws, and the log says so.
-    [web.configuration.userContentController addUserScript:[[WKUserScript alloc]
-        initWithSource:@"const getContext = HTMLCanvasElement.prototype.getContext;"
-                        "HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {"
-                        "  return kind === 'webgl2' ? null"
-                        "                           : getContext.call(this, kind, ...rest); };"
-         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-      forMainFrameOnly:YES]];
+    CheckRendererLogged(view, @"webgl2", reloadAt);
+    // A restore whose shaders no longer build gives way to the 2D canvas.
+    NSDate *brokenAt = NSDate.date;
+    Evaluate(web, @"(() => { const gl = matrix.getContext('webgl2');"
+                   "  const lose = gl.getExtension('WEBGL_lose_context');"
+                   "  gl.shaderSource = shader =>"
+                   "      WebGL2RenderingContext.prototype.shaderSource.call(gl, shader, 'broken');"
+                   "  lose.loseContext(); setTimeout(() => lose.restoreContext(), 200); })()");
+    CheckFellBack(view, brokenAt, @"A failed GPU restore kept the canvas black");
+    // Where WebGL2 is missing the 2D canvas draws from the start.
+    NSDate *hiddenAt = NSDate.date;
+    Evaluate(web, @"window.beforeHiding = true; void 0");
+    HideWebGL2(web);
     [web reload];
     WaitFor(^BOOL {
-      return !web.loading && [Evaluate(web, @"window.matrixRenderer === '2d'") boolValue];
-    }, 8, @"The page did not fall back to the 2D canvas");
-    CheckRain(web, @"green");
-    NSString *flat = Evaluate(web, frame);
-    WaitFor(^BOOL { return ![flat isEqual:Evaluate(web, frame)]; }, 5,
-            @"The 2D fallback froze");
-    CheckRendererLogged(view, @"2d");
+      return !web.loading &&
+             [Evaluate(web, @"typeof beforeHiding === 'undefined'") boolValue];
+    }, 8, @"The page did not load again without WebGL2");
+    CheckFellBack(view, hiddenAt, @"The page did not fall back to the 2D canvas");
     CheckUnrelatedStops(view);
     SimulateUnlock(view);
     Check(!view.isAnimating && !view.subviews.count && !view.matrixColour,
@@ -1425,20 +1461,22 @@ static void Hold(Class probe, NSArray<NSString *> *arguments) {
   CloseWindows();
 }
 
-// One seeded frame for comparing renderers: every build draws the same rain at
-// the same tick. Saves the canvas and prints the page's time per tick.
-static void Render(Class probe, NSArray<NSString *> *arguments) {
-  Check(arguments.count == 6, @"render needs <png> <size> <glow> <width> <height> <ticks>");
+#pragma mark - Renderers
+
+/// Stores the look of a seeded frame: green rain at `size` points and `glow`.
+static void StoreSeededLook(NSInteger size, NSInteger glow) {
   Store(@{
-    MatrixV1GlyphSizeKey: @(arguments[1].integerValue),
-    MatrixV1GlowKey: @(arguments[2].integerValue),
+    MatrixV1GlyphSizeKey: @(size),
+    MatrixV1GlowKey: @(glow),
     MatrixV1SpeedKey: @100,
     MatrixV1ColoursKey: @[@"green"],
   });
-  MatrixV1View *view = MakeCopy(probe, NSMakeSize(arguments[3].doubleValue,
-                                                  arguments[4].doubleValue), NO, @1);
-  Start(view);
-  WKWebView *web = Web(view);
+}
+
+/// Draws `ticks` of seeded rain in the started page of `web`, the same in
+/// every build, and returns its PNG with the page's time per tick, scale,
+/// canvas size and renderer.
+static NSDictionary *SeededFrame(WKWebView *web, NSInteger ticks) {
   WaitFor(^BOOL {
     return web.URL.isFileURL && !web.loading &&
            [Evaluate(web, @"typeof advanceMatrix === 'function'") boolValue];
@@ -1454,14 +1492,26 @@ static void Render(Class probe, NSArray<NSString *> *arguments) {
        "  const ms = (performance.now() - began) / %ld;"
        "  return JSON.stringify({ms, dpr: devicePixelRatio, w: matrix.width, h: matrix.height,"
        "    renderer: window.matrixRenderer || '2d', url: matrix.toDataURL()}); })()",
-      (long)arguments[5].integerValue, (long)MAX(1, arguments[5].integerValue)];
-  NSDictionary *result = [NSJSONSerialization
+      (long)ticks, (long)MAX(1, ticks)];
+  NSMutableDictionary *result = [NSJSONSerialization
       JSONObjectWithData:[Evaluate(web, script) dataUsingEncoding:NSUTF8StringEncoding]
-                 options:0 error:NULL];
+                 options:NSJSONReadingMutableContainers error:NULL];
   NSString *url = result[@"url"];
-  NSData *png = [[NSData alloc] initWithBase64EncodedString:
+  result[@"png"] = [[NSData alloc] initWithBase64EncodedString:
       [url substringFromIndex:[url rangeOfString:@","].location + 1] options:0];
-  Check([png writeToFile:arguments[0] atomically:YES], @"Could not save the render");
+  return result;
+}
+
+// One seeded frame for comparing builds. Saves the canvas and prints the
+// page's time per tick.
+static void Render(Class probe, NSArray<NSString *> *arguments) {
+  Check(arguments.count == 6, @"render needs <png> <size> <glow> <width> <height> <ticks>");
+  StoreSeededLook(arguments[1].integerValue, arguments[2].integerValue);
+  MatrixV1View *view = MakeCopy(probe, NSMakeSize(arguments[3].doubleValue,
+                                                  arguments[4].doubleValue), NO, @1);
+  Start(view);
+  NSDictionary *result = SeededFrame(Web(view), arguments[5].integerValue);
+  Check([result[@"png"] writeToFile:arguments[0] atomically:YES], @"Could not save the render");
   NSString *line =
       [NSString stringWithFormat:@"render ms_per_tick=%.3f scale=%@ canvas=%@x%@ %@",
                                  [result[@"ms"] doubleValue], result[@"dpr"], result[@"w"],
@@ -1469,6 +1519,85 @@ static void Render(Class probe, NSArray<NSString *> *arguments) {
   printf("%s\n", line.UTF8String);
   fflush(stdout);
   CloseWindows();
+}
+
+/// The PNG `png` as sRGB bytes, four a pixel.
+static NSData *Pixels(NSData *png, NSSize *size) {
+  CGImageRef image = [NSBitmapImageRep imageRepWithData:png].CGImage;
+  Check(image != NULL, @"Unreadable frame");
+  size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image);
+  NSMutableData *pixels = [NSMutableData dataWithLength:4 * width * height];
+  CGColorSpaceRef sRGB = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+  CGContextRef context = CGBitmapContextCreate(pixels.mutableBytes, width, height, 8, 4 * width,
+                                               sRGB, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+  CGContextDrawImage(context, CGRectMake(0, 0, width, height), image);
+  CGContextRelease(context);
+  CGColorSpaceRelease(sRGB);
+  *size = NSMakeSize(width, height);
+  return pixels;
+}
+
+/// The two renderers' seeded frames of one look, compared pixel by pixel. A
+/// pixel's difference is that of its most different channel.
+static void CheckRenderersAgree(Class probe, NSString *name, NSInteger size, BOOL preview,
+                                NSSize frame, double over2Bound, double over32Bound) {
+  StoreSeededLook(size, 100);
+  NSData *images[2];
+  NSString *const renderers[2] = {@"webgl2", @"2d"};
+  for (int i = 0; i < 2; i++) {
+    MatrixV1View *view = MakeCopy(probe, frame, preview, @1);
+    Start(view);
+    WKWebView *web = Web(view);
+    if (i == 1) {
+      WaitFor(^BOOL { return !web.loading; }, 8, @"Local page did not load");
+      HideWebGL2(web);
+      [web reload];
+      WaitFor(^BOOL {
+        return !web.loading && [Evaluate(web, @"window.matrixRenderer === '2d'") boolValue];
+      }, 8, @"The page did not fall back to the 2D canvas");
+    }
+    NSDictionary *result = SeededFrame(web, 20);
+    Check([result[@"renderer"] isEqual:renderers[i]],
+          [NSString stringWithFormat:@"%@ drew with %@, not %@", name, result[@"renderer"],
+                                     renderers[i]]);
+    images[i] = result[@"png"];
+    SaveEvidence(images[i], [NSString stringWithFormat:@"renderers-%@-%@.png", name,
+                                                       renderers[i]]);
+    CloseWindows();
+  }
+  NSSize gpuSize, flatSize;
+  NS_VALID_UNTIL_END_OF_SCOPE NSData *gpuPixels = Pixels(images[0], &gpuSize);
+  NS_VALID_UNTIL_END_OF_SCOPE NSData *flatPixels = Pixels(images[1], &flatSize);
+  const uint8_t *gpu = gpuPixels.bytes, *flat = flatPixels.bytes;
+  Check(NSEqualSizes(gpuSize, flatSize) && gpuSize.width > 0,
+        [name stringByAppendingString:@": the renderers drew different sizes"]);
+  NSUInteger count = (NSUInteger)(gpuSize.width * gpuSize.height), over2 = 0, over32 = 0;
+  int most = 0;
+  for (NSUInteger i = 0; i < count; i++) {
+    int difference = 0;
+    for (int c = 0; c < 3; c++) difference = MAX(difference, abs(gpu[4 * i + c] - flat[4 * i + c]));
+    most = MAX(most, difference);
+    over2 += difference > 2;
+    over32 += difference > 32;
+  }
+  NSString *figures = [NSString stringWithFormat:
+      @"%@ %.0fx%.0f: %.3f%% of pixels over 2 levels (bound %.2f%%), %.4f%% over 32 "
+       "(bound %.4f%%), largest %d", name, gpuSize.width, gpuSize.height,
+      100.0 * over2 / count, 100 * over2Bound, 100.0 * over32 / count, 100 * over32Bound, most];
+  NSLog(@"%@", figures);
+  Check(over2 <= over2Bound * count && over32 <= over32Bound * count,
+        [@"The WebGL2 and 2D renderers differ: " stringByAppendingString:figures]);
+}
+
+/// The WebGL2 renderer draws what the 2D renderer draws, apart from small
+/// differences around white tips; a wrong shader, byte or gain cannot pass.
+static void CheckRenderers(Class probe) {
+  // Measured on an M1-generation Mac: 0.73% over 2 levels and 0.008% over 32 at 8 pt,
+  // 0.91% and none at 34 pt, 2.07% and 0.24% for the 8-point preview.
+  CheckRenderersAgree(probe, @"full-size-8", 8, NO, NSMakeSize(1512, 982), 0.015, 0.0005);
+  CheckRenderersAgree(probe, @"full-size-34", 34, NO, NSMakeSize(1512, 982), 0.015, 0.0005);
+  CheckRenderersAgree(probe, @"preview-8", 8, YES, NSMakeSize(320, 180), 0.035, 0.005);
+  NSLog(@"Renderers passed");
 }
 
 int main(int argc, const char *argv[]) {
@@ -1510,6 +1639,7 @@ int main(int argc, const char *argv[]) {
       CheckSurroundings(saver);
       CheckMode(probe, NO);
       CheckMode(probe, YES);
+      CheckRenderers(probe);
       CheckCharacters(probe);
       CheckLook(probe);
       CheckSheet(probe);

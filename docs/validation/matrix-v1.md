@@ -29,10 +29,9 @@ checks need a logged-in session with a display.
   <height> <ticks>` saves one frame of seeded rain, the same in every build, and
   prints the page's time per tick and its renderer. With WebGL2 that time is
   the submission only; the GPU's work is not in it. Render two builds and diff
-  the images per channel to judge a renderer change; wrap the run in the shared
-  lock like the other checks. At 1512 × 982, 20 ticks and glow 100, WebGL2 and
-  the 2D fallback differed by more than 2 levels on under 1% of pixels at 8 and
-  34 pt, and by more than 32 only in the glare around white tips at 8 pt.
+  the images per channel to compare them; wrap the run in the shared lock like
+  the other checks. `make test` compares the two renderers itself (see
+  "Renderer").
 - `make install` copies the built saver to `~/Library/Screen Savers`.
 
 ## What the offscreen host establishes
@@ -51,8 +50,11 @@ real WebKit:
   input-age release and a fresh restart, for full-size and preview copies;
 - a preview with the grid of its full screen, down to the smallest glyphs;
 - every page draws with WebGL2 and its copy logs `renderer=webgl2`; the rain
-  goes on after its GPU context is lost and restored; with WebGL2 hidden from
-  the page, the 2D fallback draws in the right colour and logs `renderer=2d`;
+  goes on after its GPU context is lost and restored; a context that stays
+  lost, a restore whose shaders fail, and a page with WebGL2 hidden each end in
+  2D rain of the right colour that keeps falling, logged as `renderer=2d`;
+- seeded frames from the two renderers agree within recorded bounds, full-size
+  at 8 and 34 pt and as an 8-point preview (see "Renderer");
 - the options sheet's 31 controls, including nine character tick-boxes in three
   rows, both last-ticked rules, layout, Cancel, OK and Defaults, presented with
   `beginSheet:completionHandler:` as the system host does and as a plain window;
@@ -67,14 +69,40 @@ displays" for what the real host did.
 
 The page draws with WebGL2 when the web view offers it: each cell is one
 instanced quad of its atlas tile, packed into four bytes a tick, and the
-colour, white tips, glare and glow are shader passes. Where WebGL2 is missing
-or its shaders fail to build, the page draws on a fresh canvas with the 2D
-renderer, one image per lit cell, which costs several times the CPU at small
-glyph sizes. `window.matrixRenderer` names the renderer in use. The WebGL
-canvas keeps no drawing buffer, which saves about 40 MB a copy;
-`window.matrixRedraw()` draws the current frame again, without a tick, for a
-check to read in the same evaluation. A lost GPU context is restored and
-rebuilt. The `render` mode compares the two renderers on seeded rain.
+colour, white tips, glare and glow are shader passes. Otherwise it draws on a
+fresh canvas with the 2D renderer, one image per lit cell, which costs several
+times the CPU at small glyph sizes. The page swaps in the 2D renderer when:
+
+- WebGL2 is missing or its shaders fail at start;
+- a resize ends with a GL error or an incomplete layer framebuffer, checked
+  once per resize and never per frame;
+- a lost context's restore cannot rebuild the programs;
+- a lost context stays away for two seconds' worth of ticks at the speed
+  setting (20 at the default). Ticks are counted, not timers, because WebKit
+  throttles timers in the saver's window. A context back in time keeps WebGL2.
+
+`window.matrixRenderer` names the renderer in use, and a tick returns the new
+name once after a later swap, for the view to log. The WebGL canvas keeps no
+drawing buffer, which saves about 40 MB a copy; `window.matrixRedraw()` draws
+the current frame again, without a tick, for a check to read in the same
+evaluation.
+
+The Renderers group draws 20 ticks of the same seeded rain, glow 100, with
+each renderer and compares them pixel by pixel; a pixel's difference is its
+largest channel difference. Measured on an M1-generation Apple silicon Mac, with the bounds it asserts:
+
+| Look | Canvas | Over 2 levels (bound) | Over 32 levels (bound) | Largest |
+| --- | --- | --- | --- | --- |
+| Full-size, 8 pt | 3024 × 1964 | 0.73% (1.5%) | 0.008% (0.05%) | 50 |
+| Full-size, 34 pt | 3024 × 1964 | 0.91% (1.5%) | 0% (0.05%) | 15 |
+| Preview, 8 pt | 640 × 360 | 2.07% (3.5%) | 0.24% (0.5%) | 94 |
+
+Every pixel over 32 levels lies beside a white tip: in the glare around
+full-white tips at full size, where the WebGL2 halo is slightly tighter, and
+on the tips themselves in the preview, brighter or dimmer by turns. Side by
+side at their real sizes the frames look the same. Each break in the table
+below put at least 7.5% of pixels over 2 levels and 0.9% over 32, at every
+look.
 
 ## Test rules
 
@@ -124,7 +152,12 @@ rebuilt. The `render` mode compares the two renderers on seeded rain.
   | Log a fixed renderer name, or none, at page start | Full-size: "Expected the log line … renderer=…" |
   | Keep the GPU renderer when WebGL2 is unavailable | Full-size: "The page did not fall back to the 2D canvas" |
   | Skip rebuilding after a restored GPU context | Full-size, after the restore: "Expected a correctly scaled canvas raining in green" |
-  | Any single change to the rain rules, glow weights, compositing order, cell packing, blending or settings parsing in `page/matrix.js` | `tests/matrix.test.js` |
+  | Rebuild a restored context without falling back when it fails | Full-size: "A failed GPU restore kept the canvas black" |
+  | Wait for a lost context forever | Full-size: "A GPU context that stayed lost kept the canvas black" |
+  | Return nothing from the tick after a swap, or ignore it in the view | Full-size: "Expected the log line … renderer=2d" |
+  | Swap the atlas-index bytes, read the wrong brightness byte in a pass, ignore mirror in the GPU atlas, change a GPU glow gain, or drop the tips pass | Renderers, at each of its three looks (each break checked separately) |
+  | Any single change to the rain rules or settings parsing, to the 2D renderer's glow weights or compositing order, or to the bytes, draw order, blending and glow gains the GPU renderer hands WebGL in `page/matrix.js` | `tests/matrix.test.js`; the shader sources only run in the Renderers group |
+  | Skip the GL error or framebuffer check at resize, excuse no lost context, miscount the lost ticks, or react to a replaced canvas's events | `tests/matrix.test.js` |
 
 ## Colours across displays
 
@@ -166,9 +199,11 @@ copy was on no display when it started; a second line follows once it is.
 
 Each page start, including the reload after a lost renderer, logs
 `renderer=<webgl2|2d|none>` once the page has loaded: `webgl2` is the GPU
-renderer, `2d` the fallback, and `none` a page that did not start. In a real
-showing every copy should log `renderer=webgl2`; `2d` there means the host
-withholds WebGL2 and the saver costs what the 2D renderer did.
+renderer, `2d` the fallback, and `none` a page that did not start. A page that
+swaps to 2D later logs `renderer=2d` again on its next tick. In a real showing
+every copy should log `renderer=webgl2` and nothing after it; `2d` means the
+host withheld WebGL2 or the GPU failed, and the saver then costs what the 2D
+renderer did.
 
 ## Hidden copies
 
