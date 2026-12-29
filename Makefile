@@ -10,6 +10,7 @@ DIST = build/dist
 ARCH ?= $(shell uname -m)
 # Glyph size, glow and speed for `make measure`.
 LOOK ?= 8 100 100
+VISIBLE ?= none
 
 .PHONY: build verify check test thumbnail measure dist install
 build:
@@ -45,7 +46,7 @@ thumbnail: check
 
 # Keep the exact signed bundle being measured. Do not rebuild it here.
 measure: check
-	python3 -B tests/measure.py $(ARCH) $(CHECK) "$(CURDIR)/$(SAVER)" $(LOOK)
+	python3 -B tests/measure.py $(ARCH) $(CHECK) "$(CURDIR)/$(SAVER)" $(LOOK) $(VISIBLE)
 
 # The release downloads: one single-architecture saver per zip. Each zip is
 # unpacked again, and what came out of it is what gets checked.

@@ -103,6 +103,16 @@ static void SaveEvidence(NSData *png, NSString *name) {
 static NSTimeInterval inputAge = INFINITY;
 static MemoryDefaults *testDefaults;
 static char displaySlot;
+static char visibleSlot;
+
+static BOOL TestVisible(id view, __unused SEL selector) {
+  return [objc_getAssociatedObject(view, &visibleSlot) boolValue];
+}
+
+static void SetVisible(NSView *view, BOOL visible) {
+  objc_setAssociatedObject(view, &visibleSlot, @(visible), OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+}
+
 
 static NSTimeInterval TestInputAge(__unused id view, __unused SEL selector) {
   return inputAge;
@@ -123,7 +133,8 @@ static void SetDisplay(NSView *view, NSNumber *display) {
 
 static Class MakeProbe(Class saver) {
   Class probe = objc_allocateClassPair(saver, "MatrixV1Probe", 0);
-  Check(class_addMethod(probe, @selector(matrixSecondsSinceInput), (IMP)TestInputAge, "d@:") &&
+  Check(class_addMethod(probe, @selector(matrixIsVisible), (IMP)TestVisible, "B@:") &&
+            class_addMethod(probe, @selector(matrixSecondsSinceInput), (IMP)TestInputAge, "d@:") &&
             class_addMethod(probe, @selector(matrixDefaults), (IMP)TestDefaults, "@@:") &&
             class_addMethod(probe, @selector(matrixDisplayKey), (IMP)TestDisplayKey, "@@:"),
         @"Could not isolate the saver from the Mac");
@@ -844,6 +855,137 @@ static void CheckSameColour(Class probe) {
   NSLog(@"Same colour passed");
 }
 
+#pragma mark - Hidden copies
+
+static void CheckHiddenCopies(Class probe) {
+  // Preview, display, visible, hidden seconds, other visible, expected draw.
+  NSArray<NSArray<NSNumber *> *> *cases = @[
+    @[@NO, @YES, @NO, @0, @YES, @YES],
+    @[@NO, @YES, @NO, @0.99, @YES, @YES],
+    @[@NO, @YES, @NO, @1, @YES, @NO],
+    @[@NO, @YES, @NO, @2, @YES, @NO],
+    @[@NO, @YES, @YES, @2, @YES, @YES],
+    @[@NO, @YES, @NO, @2, @NO, @YES],
+    @[@YES, @YES, @NO, @2, @YES, @YES],
+    @[@NO, @NO, @NO, @2, @YES, @YES],
+  ];
+  for (NSArray<NSNumber *> *row in cases) {
+    Check([probe matrixShouldDrawPreview:row[0].boolValue hasDisplay:row[1].boolValue
+                                visible:row[2].boolValue secondsHidden:row[3].doubleValue
+                         anotherVisible:row[4].boolValue] == row[5].boolValue,
+          @"Hidden copies: pure visibility rule");
+  }
+  Store(@{});
+  NSSize size = NSMakeSize(320, 180);
+  MatrixV1View *front = MakeCopy(probe, size, NO, @1);
+  MatrixV1View *back = MakeCopy(probe, size, NO, @1);
+  MatrixV1View *preview = MakeCopy(probe, size, YES, @1);
+  MatrixV1View *alone = MakeCopy(probe, size, NO, @2);
+  SetVisible(front, YES);
+  SetVisible(back, YES);
+  for (MatrixV1View *copy in @[front, back, preview, alone]) Start(copy);
+  NSString *colour = back.matrixColour;
+  Check(Web(back) != nil, @"Hidden copies: start must create a page");
+  SetVisible(back, YES);
+  WKWebView *oldPage = Web(back);
+  CheckPage(oldPage, colour);
+  Evaluate(oldPage, @"window.hiddenTicks = 0; const oldTick = window.advanceMatrix;"
+                     "window.advanceMatrix = () => { oldTick(); hiddenTicks++; }; void 0");
+  SetVisible(back, NO);
+  [back animateOneFrame];
+  Run(1.4);
+  Check(!Web(back) && back.isAnimating && Web(front) && Web(preview) && Web(alone),
+        @"Hidden copies: suppression, preview or other-display fallback");
+  NSNumber *ticks = Evaluate(oldPage, @"hiddenTicks");
+  Run(0.3);
+  Check([Evaluate(oldPage, @"hiddenTicks") isEqual:ticks],
+        @"Hidden copies: removed page kept advancing");
+  oldPage = nil;
+  Check([back.matrixColour isEqual:colour] && [front.matrixColour isEqual:colour],
+        @"Hidden copies: suppression changed colours");
+  CheckPage(Web(front), colour);
+  NSData *before = CanvasImage(Web(front));
+  Run(0.3);
+  Check(![before isEqual:CanvasImage(Web(front))], @"Hidden copies: visible rain froze");
+
+  SetVisible(front, NO);
+  [back animateOneFrame];
+  Check(Web(back) != nil, @"Hidden copies: fallback must resume immediately");
+  CheckPage(Web(back), colour);
+  SetVisible(front, YES);
+  [back animateOneFrame];
+  Check(!Web(back), @"Hidden copies: continuously hidden copy did not yield again");
+  SetVisible(back, YES);
+  [back animateOneFrame];
+  Check(Web(back) != nil, @"Hidden copies: visible copy must resume immediately");
+  CheckPage(Web(back), colour);
+  SetVisible(front, NO);
+  [front animateOneFrame];
+  Run(1.3);
+  Check(!Web(front) && Web(back), @"Hidden copies: visible swap did not swap drawing");
+
+  WKWebView *page = Web(back);
+  SetVisible(front, YES);
+  [front animateOneFrame];
+  SetVisible(back, NO);
+  [back animateOneFrame];
+  Run(0.25);
+  SetVisible(back, YES);
+  [back animateOneFrame];
+  Check(Web(back) == page, @"Hidden copies: short hidden blip tore down the page");
+  SetVisible(back, NO);
+  [back animateOneFrame];
+  Run(0.8);
+  Check(Web(back) == page, @"Hidden copies: grace did not reset after visibility");
+  Run(0.5);
+  Check(!Web(back), @"Hidden copies: hidden copy did not yield after grace");
+
+  [back stopAnimation];
+  Check(!back.isAnimating && !back.matrixColour, @"Hidden copies: hidden stop failed");
+  Start(back);
+  Check(Web(back) && back.isAnimating, @"Hidden copies: hidden restart failed");
+  Run(1.3);
+  Check(!Web(back), @"Hidden copies: restarted hidden copy did not yield");
+  Store(@{MatrixV1GlyphSizeKey: @20, MatrixV1CharactersKey: @[@"greek"]});
+  [NSNotificationCenter.defaultCenter postNotificationName:MatrixV1SettingsChanged object:nil];
+  for (MatrixV1View *copy in @[front, back, preview, alone]) Detach(copy);
+  Run(1.3);
+  Check(!Web(back), @"Hidden copies: changed settings defeated suppression");
+  SetVisible(back, YES);
+  [back animateOneFrame];
+  Check(Web(back) != nil, @"Hidden copies: settings copy did not resume immediately");
+  NSDictionary *look = PageSettings(Web(back));
+  Check([look[@"size"] isEqual:@20] && [look[@"scripts"] isEqual:@[@"greek"]],
+        @"Hidden copies: settings did not reach resumed page");
+  SetVisible(back, NO);
+  [back animateOneFrame];
+  Run(1.3);
+  Check(!Web(back), @"Hidden copies: expected suppression before repeat start");
+  NSString *keptColour = back.matrixColour;
+  Start(back);
+  Check(Web(back) && [back.matrixColour isEqual:keptColour],
+        @"Hidden copies: repeat start failed to recreate the page with its colour");
+  Run(1.3);
+  WaitFor(^BOOL { return !Web(back); }, 3,
+          @"Hidden copies: repeat start did not yield after grace");
+  SetDisplay(back, nil);
+  [back animateOneFrame];
+  Detach(back);
+  Check(Web(back) && back.isAnimating, @"Hidden copies: leaving display did not resume");
+  SetDisplay(back, @1);
+  [back animateOneFrame];
+  Detach(back);
+  Run(1.3);
+  Check(!Web(back), @"Hidden copies: returning to display did not yield");
+  SimulateUnlock(back);
+  Check(!back.isAnimating && !back.matrixColour, @"Hidden copies: unlock did not stop");
+  [back animateOneFrame];
+  Check(!Web(back), @"Hidden copies: stopped frame recreated page");
+  CloseWindows();
+  Store(@{});
+  NSLog(@"Hidden copies passed");
+}
+
 #pragma mark - Options sheet
 
 static NSView *Find(NSView *root, NSString *identifier) {
@@ -1102,6 +1244,7 @@ static void CheckSurroundings(Class saver) {
   Check([[real matrixDefaults] isKindOfClass:ScreenSaverDefaults.class],
         @"Settings must live in the saver's own defaults");
   Check(![real matrixDisplayKey], @"A copy outside a window is on no display");
+  Check(![real matrixIsVisible], @"A copy outside a window is hidden");
 
   NSScreen *screen = NSScreen.screens.firstObject;
   Check(screen != nil, @"These checks need a logged-in session with a display");
@@ -1112,6 +1255,9 @@ static void CheckSurroundings(Class saver) {
                                                      defer:YES];
   window.releasedWhenClosed = NO;
   window.contentView = real;
+  Check([real matrixIsVisible] ==
+            ((window.occlusionState & NSWindowOcclusionStateVisible) != 0),
+        @"Visibility must follow the window occlusion state");
   Check([[real matrixDisplayKey] isEqual:screen.deviceDescription[@"NSScreenNumber"]],
         @"A copy in a window on a display must be keyed by that display");
   window.contentView = other;
@@ -1140,7 +1286,10 @@ static void Thumbnail(Class probe, NSArray<NSString *> *arguments) {
 // an outside sampler to measure: four on the built-in display and two on each
 // external one.
 static void Hold(Class probe, NSArray<NSString *> *arguments) {
-  Check(arguments.count == 4, @"hold needs <seconds> <size> <glow> <speed>");
+  Check(arguments.count == 4 || arguments.count == 5,
+        @"hold needs <seconds> <size> <glow> <speed> [none|one]");
+  NSString *visible = arguments.count == 5 ? arguments[4] : @"none";
+  Check([@[@"none", @"one"] containsObject:visible], @"Invalid visibility mode");
   Store(@{
     MatrixV1GlyphSizeKey: @(arguments[1].integerValue),
     MatrixV1GlowKey: @(arguments[2].integerValue),
@@ -1151,22 +1300,36 @@ static void Hold(Class probe, NSArray<NSString *> *arguments) {
   for (NSNumber *display in @[@1, @1, @1, @1, @2, @2, @3, @3]) {
     BOOL builtIn = [display isEqual:@1];
     NSSize size = builtIn ? NSMakeSize(1512, 982) : NSMakeSize(1920, 1080);
-    [copies addObject:MakeCopy(probe, size, NO, display)];
+    MatrixV1View *copy = MakeCopy(probe, size, NO, display);
+    [copies addObject:copy];
   }
-  for (MatrixV1View *copy in copies) Start(copy);
+  @autoreleasepool {
+    for (MatrixV1View *copy in copies) Start(copy);
+    for (MatrixV1View *copy in copies) {
+      if (!Web(copy)) continue;
+      CheckPage(Web(copy), copy.matrixColour);
+      Evaluate(Web(copy), @"window.ticks = 0; const tick = window.advanceMatrix;"
+                           "window.advanceMatrix = () => { tick(); ticks++; }; void 0");
+    }
+  }
+  NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
   for (MatrixV1View *copy in copies) {
-    CheckPage(Web(copy), copy.matrixColour);
-    Evaluate(Web(copy), @"window.ticks = 0; const tick = window.advanceMatrix;"
-                         "window.advanceMatrix = () => { tick(); ticks++; }; void 0");
+    NSNumber *display = [copy matrixDisplayKey];
+    SetVisible(copy, [visible isEqual:@"one"] && ![seen containsObject:display]);
+    [seen addObject:display];
   }
   NSDate *began = NSDate.date;
   printf("started %d\n", getpid());
   fflush(stdout);
-  Run(arguments[0].doubleValue);
+  // Match AppKit's event-loop pools so removed web views can actually exit
+  // during the sampler's hold, rather than at the end of main's pool.
+  while (-began.timeIntervalSinceNow < arguments[0].doubleValue) {
+    @autoreleasepool { Run(0.1); }
+  }
   NSTimeInterval elapsed = -began.timeIntervalSinceNow;
   NSMutableArray<NSString *> *rates = [NSMutableArray array];
   for (MatrixV1View *copy in copies) {
-    double rate = [Evaluate(Web(copy), @"ticks") doubleValue] / elapsed;
+    double rate = Web(copy) ? [Evaluate(Web(copy), @"ticks") doubleValue] / elapsed : 0;
     [rates addObject:[NSString stringWithFormat:@"%.2f", rate]];
   }
   printf("frames_per_second %s\n", [rates componentsJoinedByString:@" "].UTF8String);
@@ -1205,6 +1368,7 @@ int main(int argc, const char *argv[]) {
       Hold(probe, arguments);
     } else {
       Check([mode isEqual:@"check"], [@"Unknown mode " stringByAppendingString:mode]);
+      CheckHiddenCopies(probe);
       CheckSettings(saver);
       CheckColourChoice(saver);
       CheckSurroundings(saver);

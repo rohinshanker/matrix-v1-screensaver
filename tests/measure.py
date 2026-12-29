@@ -1,7 +1,7 @@
 """Measure the CPU and memory of Matrix v1 on a three-display Mac.
 
 Usage: measure.py <arm64|x86_64> <check host> <saver bundle> <glyph size> <glow>
-       <speed>
+       <speed> [none|one]
 
 A fresh test host runs the eight copies the real host was seen to run at its
 busiest. Counts the host and only its own WebKit services. Prints one JSON
@@ -62,12 +62,17 @@ def footprint_bytes(report, pids):
 
 def measure(architecture, host, bundle, look, popen=subprocess.Popen,
             run=subprocess.check_output, sleep=time.sleep, clock=time.monotonic,
-            timer=threading.Timer):
+            timer=threading.Timer, visible="none"):
     """Runs the host's hold mode and returns its steady CPU share and memory."""
+    if visible not in ("none", "one"):
+        raise ValueError("Invalid visibility mode")
+
     def ask(*command):
         return run(list(command), text=True, timeout=PROBE_SECONDS)
 
     command = ["arch", f"-{architecture}", host, bundle, "hold", str(HOLD_SECONDS), *look]
+    if visible != "none":
+        command.append(visible)
     with popen(command, text=True, stdout=subprocess.PIPE) as child:
         # Reading from a host that hangs would otherwise block for ever.
         watchdog = timer(WATCHDOG_SECONDS, child.kill)
@@ -102,6 +107,7 @@ def measure(architecture, host, bundle, look, popen=subprocess.Popen,
                 child.kill()
     return {
         "architecture": architecture,
+        "visible": visible,
         "look": " ".join(look),
         "processes": len(pids),
         "cpu_cores": round((after - before) / (ended - began), 3),
@@ -111,4 +117,5 @@ def measure(architecture, host, bundle, look, popen=subprocess.Popen,
 
 
 if __name__ == "__main__":
-    print(json.dumps(measure(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:7])))
+    print(json.dumps(measure(sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4:7],
+                             visible=sys.argv[7] if len(sys.argv) > 7 else "none")))

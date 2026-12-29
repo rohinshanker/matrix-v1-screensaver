@@ -56,6 +56,14 @@ static NSString *const MatrixV1SettingsChanged = @"MatrixV1SettingsChanged";
 - (NSUserDefaults *)matrixDefaults;
 /// The number of the display this copy is on, or nil while it is on none.
 - (nullable NSNumber *)matrixDisplayKey;
+- (BOOL)matrixIsVisible;
+
+/// Hidden copies yield their page only while another copy can show the display.
++ (BOOL)matrixShouldDrawPreview:(BOOL)preview
+                    hasDisplay:(BOOL)hasDisplay
+                       visible:(BOOL)visible
+                 secondsHidden:(NSTimeInterval)secondsHidden
+                anotherVisible:(BOOL)anotherVisible;
 /// Seconds since the last key press, click or scroll.
 - (NSTimeInterval)matrixSecondsSinceInput;
 
