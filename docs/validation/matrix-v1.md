@@ -13,13 +13,16 @@ checks need a logged-in session with a display.
 - `make test` rebuilds, then runs the page tests, the sampler tests and the
   offscreen host. It takes about a minute. `make test ARCH=x86_64` runs the
   Intel slice through Rosetta; the host logs which slice it is checking.
+- `node --test --experimental-test-coverage tests/matrix.test.js` checks page
+  coverage: keep functions at 100% and lines at or above 99.76%.
 - `MATRIX_EVIDENCE=/an/existing/folder make test` also saves the canvas, a
   preview at the default and at the smallest glyph size, one composited
   snapshot per display and the options sheet in light and dark appearance.
-  Look at them after changing the page or the sheet.
+  Look at them after changing the page or the sheet. The `characters-<id>.png`
+  images show each actual renderer atlas at 34 pt for glyph inspection.
 - `make thumbnail` redraws `thumbnail.tiff` from the built saver. Rebuild
   afterwards to include it.
-- `make measure LOOK="34 100 100"` measures CPU and memory for a glyph size,
+- `make measure LOOK="8 100 100"` measures CPU and memory for a glyph size,
   glow and speed. It uses the bundle as built and does not rebuild it, and
   runs the same slice as `make test`; the JSON line names it.
 - `make install` copies the built saver to `~/Library/Screen Savers`.
@@ -30,6 +33,8 @@ checks need a logged-in session with a display.
 real WebKit:
 
 - stored settings are snapped, clamped and filtered, and reach the page;
+- nine selectable character sets, their canonical ordering and invalid-value
+  fallback, with each single-set showing drawing only its selected alphabet;
 - the colour rule, both as a pure function and with four copies on three
   displays, and a copy that starts on no display, reaches one and leaves it;
 - the same-colour option: every copy agrees, each showing picks again, and
@@ -37,7 +42,8 @@ real WebKit:
 - starting, repeat starts, resizing, a lost renderer, the session unlock, the
   input-age release and a fresh restart, for full-size and preview copies;
 - a preview with the grid of its full screen, down to the smallest glyphs;
-- the options sheet's controls, layout, Cancel, OK and Defaults, presented with
+- the options sheet's 31 controls, including nine character tick-boxes in three
+  rows, both last-ticked rules, layout, Cancel, OK and Defaults, presented with
   `beginSheet:completionHandler:` as the system host does and as a plain window;
 - ten frames a second for 12 s in windows WebKit considers hidden, and
   composited snapshots that keep changing.
@@ -74,8 +80,9 @@ displays" for what the real host did.
   | Do not list copies at init | Displays |
   | Ignore the same-colour option, pick the shared colour on every start, never pick it again, or keep an old pick when the option is switched on | Same colour |
   | Skip reading, showing or storing the same-colour option | Settings or Options sheet |
+  | Ignore character selection when reading, passing or drawing settings | Settings, Characters or Options sheet |
   | Ignore speed, colour or the preview flag when starting the page | Look settings, Full-size or Preview |
-  | Let the last colour be cleared; save on Cancel or on Defaults; skip a stored value or the announcement on OK; leave the sheet up | Options sheet |
+  | Let the last colour or character set be cleared; save on Cancel or on Defaults; skip a stored value or the announcement on OK; leave the sheet up | Options sheet |
   | Stop on another session's unlock, or ignore this session's | Full-size |
   | Skip the reload after a lost renderer | Full-size |
   | Release on a single input, release previews, or keep input from before a repeat start | Full-size or Preview |
@@ -130,6 +137,12 @@ announced only inside the process that showed the sheet; copies elsewhere pick
 the change up at their next start. In the real host's log of 2026-12-28 the
 display copies restarted in the newly ticked colours within a second of a save.
 
+Defaults are 8 pt glyphs (limits 8 to 56), 100% glow, 100% speed,
+green, mirrored characters, separate display colours and all nine character
+sets: Latin A–Z; digits and symbols; katakana; Cyrillic; Greek; kanji; Hangul;
+Devanagari; Hebrew. Existing stored sizes are preserved. Character selections
+use the `Characters` array of ids; missing or unusable selections enable all nine.
+
 ## CPU and memory
 
 `make measure` starts a fresh host with eight copies, the most the real host
@@ -144,17 +157,20 @@ killed after 71 s.
 Reference figures for eight copies on the arm64 slice of an M1-generation Apple silicon Mac,
 2026-12-28, while it ran other work. Treat differences under a
 tenth of a core as noise. Four copies (two per display size) read 0.40 cores
-and 740 MB at the default look:
+and 740 MB at the former 34 pt default with five character sets:
 
 | Glyph size, glow, speed | CPU cores | Memory | Frames a second |
 | --- | --- | --- | --- |
-| 34 pt, 100%, 100% (default) | 0.58 | 1.4 GB | 10 |
+| 34 pt, 100%, 100% (former default) | 0.58 | 1.4 GB | 10 |
 | 34 pt, 0%, 100% | 0.47 | 1.2 GB | 10 |
 | 20 pt, 100%, 100% | 0.75 | 1.6 GB | 10 |
 | 12 pt, 100%, 100% | 1.24 | 1.4 GB | 10 |
 | 8 pt, 100%, 100% | 2.31 | 1.4 GB | 10 |
 | 34 pt, 100%, 300% | 1.40 | 1.4 GB | 30 |
 | 8 pt, 150%, 300% | 3.18 | 1.4 GB | 10 to 14 of 30 |
+
+These reference figures predate the nine-set atlas and 8 pt default; none
+has been remeasured for that change.
 
 Every lit glyph is redrawn each frame, so the cost follows the number of
 glyphs times the speed. When a frame is still being drawn the next one is

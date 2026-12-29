@@ -8,7 +8,7 @@ INSTALLED = $(HOME)/Library/Screen Savers/Matrix v1.saver
 # through Rosetta.
 ARCH ?= $(shell uname -m)
 # Glyph size, glow and speed for `make measure`.
-LOOK ?= 34 100 100
+LOOK ?= 8 100 100
 
 .PHONY: build verify check test thumbnail measure install
 build:

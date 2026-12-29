@@ -27,10 +27,10 @@ function fakeCanvas() {
   const pen = {
     canvas, globalAlpha: 1, globalCompositeOperation: 'source-over', fillStyle: '', font: '',
     flip: 1,
-    // Katakana is drawn wider than a cell; Latin fits.
+    // Non-Latin scripts are drawn wider than a cell; Latin fits.
     measureText(text) {
       const size = parseFloat(/([\d.]+)px/.exec(this.font)[1]);
-      return {width: size * (text.codePointAt(0) >= 0xFF00 ? 1 : 0.6)};
+      return {width: size * (text.codePointAt(0) >= 0x0391 ? 1 : 0.6)};
     },
     save() {}, restore() {}, translate() {},
     scale(x) { this.flip = x; },
@@ -84,7 +84,7 @@ function frames(main) {
 test('settings fall back to the defaults unless valid', () => {
   for (const raw of [undefined, null, 'x', 7, {}]) assert.deepEqual(readSettings(raw), DEFAULTS);
   const all = {size: 20, glow: 0, speed: 250, mirror: false, colour: '#59C8ff', preview: true};
-  assert.deepEqual(readSettings(all), all);
+  assert.deepEqual(readSettings(all), {...all, scripts: DEFAULTS.scripts});
   assert.deepEqual(readSettings({size: 2, glow: 900, speed: -5}),
                    {...DEFAULTS, size: 8, glow: 150, speed: 25});
   assert.deepEqual(readSettings({size: 99, glow: -1, speed: 1e9}),
@@ -105,12 +105,15 @@ test('the bag mixes Latin with other scripts, katakana most of all', () => {
   const shares = {
     latin: share(/[A-Z]/), digits: share(/[0-9\-><=*|":+]/), kana: share(/[ｦ-ﾝ]/),
     cyrillic: share(/[ЁА-Я]/), greek: share(/[Α-Ω]/),
+    kanji: share(/[日月火水木金土山川田天気電脳光闇夢幻影龍風雷空海]/),
+    hangul: share(/[ㄱ-ㅣ]/), devanagari: share(/[क-ह]/), hebrew: share(/[א-ת]/),
   };
   assert.ok(Math.abs(Object.values(shares).reduce((a, b) => a + b) - 1) < 1e-9);
   // Each script's share follows its weight, whatever the size of its alphabet.
-  const weights = {latin: 2, digits: 1.2, kana: 3, cyrillic: 1.2, greek: 1};
+  const weights = {latin: 2, digits: 1.2, kana: 3, cyrillic: 1.2, greek: 1,
+    kanji: 1, hangul: 1, devanagari: 1, hebrew: 1};
   for (const [name, weight] of Object.entries(weights)) {
-    assert.ok(Math.abs(shares[name] - weight / 8.4) < 0.03, `${name}: ${shares[name]}`);
+    assert.ok(Math.abs(shares[name] - weight / 12.4) < 0.03, `${name}: ${shares[name]}`);
   }
   for (const char of ['A', 'Z', '7', '+', 'ｱ', 'ﾝ', 'Ж', 'Ё', 'Ω']) {
     assert.ok(unique.includes(char), char);
@@ -363,10 +366,10 @@ test('glow layers halve in size, and glare comes only from the white tips', () =
   start(page);
   const atlas = made[0];
   const layers = made.slice(1);
-  // Level 1 has only a copy; levels 2 to 7 have a copy, a sum and a glare layer.
-  assert.equal(layers.length, 1 + 3 * 6);
+  // Level 1 has only a copy; levels 2 to 4 have a copy, a sum and a glare layer.
+  assert.equal(layers.length, 1 + 3 * 3);
   const sizes = [...new Set(layers.map(layer => `${layer.width}x${layer.height}`))];
-  assert.deepEqual(sizes, ['720x340', '360x170', '180x85', '90x43', '45x22', '23x11', '12x6']);
+  assert.deepEqual(sizes, ['720x340', '360x170', '180x85', '90x43']);
 
   const halfCopy = layers[0];
   assert.deepEqual(halfCopy.ops.map(op => [op.mode, op.source === main]), [['copy', true]]);
@@ -381,7 +384,7 @@ test('glow layers halve in size, and glare comes only from the white tips', () =
 
   // Every sum layer is cleared, then only added to.
   const sums = layers.filter(layer => layer.ops[0].op === 'rect' && layer !== tipLayer);
-  assert.equal(sums.length, 6);
+  assert.equal(sums.length, 3);
   for (const sum of sums) {
     assert.ok(sum.ops.slice(1).every(op => op.op === 'image' && op.mode === 'lighter' &&
                                            op.alpha > 0.004 && op.alpha <= 1));
@@ -396,13 +399,13 @@ test('glow layers halve in size, and glare comes only from the white tips', () =
   };
   const frameCopies = chain(main);
   const glares = [tipLayer, ...chain(tipLayer)];
-  assert.deepEqual([frameCopies.length, glares.length], [7, 6]);
-  assert.equal(copies.length, 7 + 5);
+  assert.deepEqual([frameCopies.length, glares.length], [4, 3]);
+  assert.equal(copies.length, 4 + 2);
   const gain = sources => sums.flatMap(sum => sum.ops)
       .filter(op => sources.includes(op.source)).reduce((total, op) => total + op.alpha, 0);
   assert.ok(Math.abs(gain(frameCopies) - 1.76) < 1e-9);
   assert.ok(Math.abs(gain(glares) - 1.2) < 1e-9);
-  assert.equal(gain(sums), 5);
+  assert.equal(gain(sums), 2);
   for (const sum of sums) {
     for (const op of sum.ops.slice(1)) {
       const same = op.source.width === sum.width && op.source.height === sum.height;
@@ -432,7 +435,7 @@ test('the atlas holds each character once, mirrored on request and squeezed to f
     const drawn = atlas.ops.filter(op => op.op === 'text');
     assert.deepEqual(drawn.map(op => op.char), unique);
     assert.ok(atlas.width <= 2048 && atlas.height > 0);
-    assert.ok(drawn.every(op => op.fill === '#fff' && /^bold 73\.44px Menlo/.test(op.font)));
+    assert.ok(drawn.every(op => op.fill === '#fff' && /^bold 17\.28px Menlo/.test(op.font)));
     const sign = mirror ? -1 : 1;
     assert.equal(drawn.find(op => op.char === 'A').flip, sign);
     const kana = drawn.find(op => op.char === 'ｱ').flip;
@@ -452,7 +455,7 @@ test('an empty frame draws nothing until it gets a size', () => {
     page.innerHeight = 340;
     listeners.resize();
     assert.equal(frames(main).length, 1);
-    assert.deepEqual(page.matrixGrid, {cols: 29, rows: 10});
+    assert.deepEqual(page.matrixGrid, {cols: 125, rows: 43});
     page.advanceMatrix();
     assert.equal(frames(main).length, 2);
     page.innerWidth = 0;
@@ -486,13 +489,13 @@ test('a preview is the full-screen look in miniature', () => {
   };
   const preview = {preview: true};
   // Tile height is the cell at 2x plus padding of 18% on each side.
-  assert.equal(tileHeight({}), 68 + 2 * 13);
+  assert.equal(tileHeight({}), 16 + 2 * 3);
   assert.equal(tileHeight({matrixSettings: preview, innerHeight: 491, screen: {height: 982}}),
-               34 + 2 * 7);
+               8 + 2 * 2);
   assert.equal(tileHeight({matrixSettings: preview, innerHeight: 170, screen: {height: 982}}),
-               12 + 2 * 3);
+               3 + 2 * 1);
   for (const screen of [undefined, {}, {height: 0}]) {
-    assert.equal(tileHeight({matrixSettings: preview, screen}), 68 + 2 * 13);
+    assert.equal(tileHeight({matrixSettings: preview, screen}), 16 + 2 * 3);
   }
   // A 262 by 170 preview of a 1512 by 982 display keeps that display's grid
   // at every glyph size, so each setting looks different in it.
@@ -504,7 +507,7 @@ test('a preview is the full-screen look in miniature', () => {
     start(page);
     assert.deepEqual(page.matrixGrid, {cols, rows});
   }
-  assert.equal(tileHeight({innerHeight: 170, screen: {height: 982}}), 68 + 2 * 13);
+  assert.equal(tileHeight({innerHeight: 170, screen: {height: 982}}), 16 + 2 * 3);
 });
 
 test('the grid fills the frame with cells about 0.72 wide', () => {
@@ -521,4 +524,38 @@ test('the grid fills the frame with cells about 0.72 wide', () => {
   }
   assert.equal(xs.size, 50);  // 720 / (20 * 0.72)
   assert.equal(ys.size, 17);  // 340 / 20
+});
+
+test('script selection filters bad ids and draws only the chosen alphabets', () => {
+  assert.equal(DEFAULTS.size, 8);
+  const alphabets = {
+    latin: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    digits: '0123456789-><=*|":+',
+    katakana: 'ｦ' + Array.from({length: 45}, (_, i) => String.fromCodePoint(0xFF71 + i)).join(''),
+    cyrillic: 'Ё' + Array.from({length: 32}, (_, i) => String.fromCodePoint(0x0410 + i)).join(''),
+    greek: 'ΑΒΓΔΕΖΗΘΙΚΛΜΝΞΟΠΡΣΤΥΦΧΨΩ',
+    kanji: '日月火水木金土山川田天気電脳光闇夢幻影龍風雷空海',
+    hangul: Array.from({length: 51}, (_, i) => String.fromCodePoint(0x3131 + i)).join(''),
+    devanagari: Array.from({length: 37}, (_, i) => String.fromCodePoint(0x0915 + i)).join(''),
+    hebrew: Array.from({length: 27}, (_, i) => String.fromCodePoint(0x05D0 + i)).join(''),
+  };
+  assert.deepEqual(DEFAULTS.scripts, Object.keys(alphabets));
+  for (const scripts of [undefined, null, 7, 'latin', [], ['bad', null, 5], {}]) {
+    assert.deepEqual(readSettings({scripts}).scripts, DEFAULTS.scripts);
+  }
+  assert.deepEqual(readSettings({scripts: ['hebrew', 'latin', 'bad', 'hebrew', 7]}).scripts,
+                   ['hebrew', 'latin']);
+  for (const [id, chars] of Object.entries(alphabets)) {
+    const {bag, unique} = buildBag([id]);
+    assert.deepEqual(unique, [...chars]);
+    assert.ok(bag.every(char => chars.includes(char)));
+    const {page, made} = fakePage({matrixNative: true, matrixSettings: {scripts: [id]}});
+    start(page);
+    const glyphs = made[0].ops.filter(op => op.op === 'text');
+    assert.deepEqual(glyphs.map(op => op.char), unique);
+    for (const glyph of glyphs) {
+      const width = 17.28 * (glyph.char.codePointAt(0) >= 0x0391 ? 1 : 0.6);
+      assert.ok(Math.abs(glyph.flip) * width <= 8 * 0.72 * 2 * 0.94 + 1e-9);
+    }
+  }
 });

@@ -4,7 +4,7 @@ const MatrixV1 = (() => {
   'use strict';
 
   const DEFAULTS = {
-    size: 34, glow: 100, speed: 100, mirror: true, colour: '#00ff00', preview: false,
+    size: 8, glow: 100, speed: 100, mirror: true, colour: '#00ff00', preview: false,
   };
   const LIMITS = {size: [8, 56], glow: [0, 150], speed: [25, 300]};
   const FONT = 'Menlo, Monaco, "Courier New", monospace';
@@ -18,12 +18,18 @@ const MatrixV1 = (() => {
 
   /** Scripts in the rain, each with the share of cells it should get. */
   const SCRIPTS = [
-    {weight: 2, chars: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'},
-    {weight: 1.2, chars: '0123456789-><=*|":+'},
-    {weight: 3, chars: 'ｦ' + range(0xFF71, 0xFF9D)},  // half-width katakana
-    {weight: 1.2, chars: 'Ё' + range(0x0410, 0x042F)},  // Cyrillic capitals
-    {weight: 1, chars: range(0x0391, 0x03A1) + range(0x03A3, 0x03A9)},  // Greek capitals
+    {id: 'latin', weight: 2, chars: 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'},
+    {id: 'digits', weight: 1.2, chars: '0123456789-><=*|":+'},
+    {id: 'katakana', weight: 3, chars: 'ｦ' + range(0xFF71, 0xFF9D)},  // half-width katakana
+    {id: 'cyrillic', weight: 1.2, chars: 'Ё' + range(0x0410, 0x042F)},  // Cyrillic capitals
+    {id: 'greek', weight: 1, chars: range(0x0391, 0x03A1) + range(0x03A3, 0x03A9)},  // Greek capitals
+    {id: 'kanji', weight: 1, chars: '日月火水木金土山川田天気電脳光闇夢幻影龍風雷空海'},
+    {id: 'hangul', weight: 1, chars: range(0x3131, 0x3163)},
+    {id: 'devanagari', weight: 1, chars: range(0x0915, 0x0939)},
+    {id: 'hebrew', weight: 1, chars: range(0x05D0, 0x05EA)},
   ];
+
+  DEFAULTS.scripts = SCRIPTS.map(script => script.id);
 
   const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
   const randInt = (random, lo, hi) => lo + Math.floor(random() * (hi - lo + 1));
@@ -48,6 +54,9 @@ const MatrixV1 = (() => {
     if (typeof given.colour === 'string' && /^#[0-9a-f]{6}$/i.test(given.colour)) {
       settings.colour = given.colour;
     }
+    const scripts = Array.isArray(given.scripts) ?
+      [...new Set(given.scripts.filter(id => DEFAULTS.scripts.includes(id)))] : [];
+    settings.scripts = scripts.length ? scripts : [...DEFAULTS.scripts];
     return settings;
   }
 
@@ -55,9 +64,10 @@ const MatrixV1 = (() => {
    * The weighted character bag. Cells hold an index into `bag`; a column's
    * second drop reads it back to front, as the generator does.
    */
-  function buildBag() {
+  function buildBag(ids = DEFAULTS.scripts) {
     const bag = [];
     for (const script of SCRIPTS) {
+      if (!ids.includes(script.id)) continue;
       const chars = [...script.chars];
       const repeats = Math.max(1, Math.round(60 * script.weight / chars.length));
       for (let r = 0; r < repeats; r++) bag.push(...chars);
@@ -362,7 +372,7 @@ const MatrixV1 = (() => {
    */
   function start(page) {
     const settings = readSettings(page.matrixSettings);
-    const bag = buildBag();
+    const bag = buildBag(settings.scripts);
     const renderer = new Renderer(page.document.getElementById('matrix'), page.document);
     const scaleNow = () => Math.min(page.devicePixelRatio || 1, MAX_SCALE);
     let rain = null;
