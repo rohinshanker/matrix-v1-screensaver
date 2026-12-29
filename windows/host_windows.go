@@ -35,7 +35,12 @@ var (
 	hostGetLastInputInfo  = hostUser32.NewProc("GetLastInputInfo")
 	hostShowCursor        = hostUser32.NewProc("ShowCursor")
 	hostSetCursor         = hostUser32.NewProc("SetCursor")
-	hostDPIContext        = hostUser32.NewProc("SetThreadDpiAwarenessContext")
+	hostProcessDPI        = hostUser32.NewProc("SetProcessDpiAwarenessContext")
+	hostThreadDPI         = hostUser32.NewProc("SetThreadDpiAwarenessContext")
+	hostFindWindow        = hostUser32.NewProc("FindWindowW")
+	hostForeground        = hostUser32.NewProc("SetForegroundWindow")
+	hostIsIconic          = hostUser32.NewProc("IsIconic")
+	hostUpdateWindow      = hostUser32.NewProc("UpdateWindow")
 	hostGetDPI            = hostUser32.NewProc("GetDpiForWindow")
 	hostAdjustRectDPI     = hostUser32.NewProc("AdjustWindowRectExForDpi")
 	hostAdjustRect        = hostUser32.NewProc("AdjustWindowRectEx")
@@ -104,7 +109,21 @@ type nativeHost struct {
 	failure            error
 }
 
-// runHost must be called on the coordinator's locked, COM-initialized OS thread.
+// Set the process default before WebView2 creates any windows. If an existing
+// policy has already set it, request per-monitor scaling on the UI thread.
+func setDisplayScaling() {
+	const perMonitorV2 = ^uintptr(3)
+	if hostProcessDPI.Find() == nil {
+		if ok, _, _ := hostProcessDPI.Call(perMonitorV2); ok != 0 {
+			return
+		}
+	}
+	if hostThreadDPI.Find() == nil {
+		hostThreadDPI.Call(perMonitorV2)
+	}
+}
+
+// runHost must run on the locked, COM-initialized UI thread.
 func runHost(cmd Command, settings Settings) error {
 	if hostActive != nil {
 		return errors.New("native host already running")
@@ -120,10 +139,20 @@ func runHost(cmd Command, settings Settings) error {
 	} else if cmd.Mode == Preview {
 		return errors.New("preview requires a parent window")
 	}
-	if hostDPIContext.Find() == nil {
-		previous, _, _ := hostDPIContext.Call(^uintptr(3)) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 (-4).
-		if previous != 0 {
-			defer hostDPIContext.Call(previous)
+	// Reuse the dialog without disabling a window owned by another process.
+	name := "MatrixV1NativeHost"
+	if cmd.Mode == Configure {
+		name = "MatrixV1ScreenSaverSettings"
+	}
+	className, _ := windows.UTF16PtrFromString(name)
+	if cmd.Mode == Configure {
+		existing, _, _ := hostFindWindow.Call(uintptr(unsafe.Pointer(className)), 0)
+		if existing != 0 {
+			if minimized, _, _ := hostIsIconic.Call(existing); minimized != 0 {
+				hostShowWindow.Call(existing, 9) // SW_RESTORE
+			}
+			hostForeground.Call(existing)
+			return nil
 		}
 	}
 	h := &nativeHost{command: cmd, windows: make(map[uintptr]*hostWindow), creating: true}
@@ -133,7 +162,6 @@ func runHost(cmd Command, settings Settings) error {
 	if instance == 0 {
 		return hostCallError("GetModuleHandleW", err)
 	}
-	className, _ := windows.UTF16PtrFromString("MatrixV1NativeHost")
 	wc := hostWindowClass{Size: uint32(unsafe.Sizeof(hostWindowClass{})), Proc: hostWndCallback, Instance: instance, ClassName: className}
 	// BLACK_BRUSH keeps the host black while its browser initializes.
 	brush, _, _ := windows.NewLazySystemDLL("gdi32.dll").NewProc("GetStockObject").Call(4)
@@ -180,10 +208,9 @@ func runHost(cmd Command, settings Settings) error {
 		}
 		h.monitors = []hostRect{rect}
 	}
-	colours := displayColours(settings, len(h.monitors))
-	if len(colours) != len(h.monitors) {
-		return errors.New("displayColours returned an invalid colour count")
-	}
+	// Create and paint all black windows before the first slow WebView2
+	// initialization. Preserve monitor order for assigning the palette.
+	handles := make([]uintptr, 0, len(h.monitors))
 	for i, rect := range h.monitors {
 		if h.stopping {
 			break
@@ -215,6 +242,18 @@ func runHost(cmd Command, settings Settings) error {
 				return hostCallError("SetTimer", timerErr)
 			}
 		}
+		handles = append(handles, hwnd)
+		if cmd.Mode == Show {
+			hostShowWindow.Call(hwnd, 5) // SW_SHOW
+			hostUpdateWindow.Call(hwnd)
+		}
+	}
+	colours := displayColours(settings, len(handles))
+	for i, hwnd := range handles {
+		w := h.windows[hwnd]
+		if h.stopping || w == nil {
+			break
+		}
 		view, viewErr := newView(hwnd, cmd.Mode, settings, colours[i], func() {
 			if !w.closed && hostActive == h {
 				hostPostMessage.Call(hwnd, hostWMClose, 0, 0)
@@ -241,11 +280,12 @@ func runHost(cmd Command, settings Settings) error {
 		if w.closed || h.stopping {
 			break
 		}
-		show := uintptr(5) // SW_SHOW.
-		if cmd.Mode == Preview {
-			show = 4 // SW_SHOWNOACTIVATE
+		switch cmd.Mode {
+		case Preview:
+			hostShowWindow.Call(hwnd, 4) // SW_SHOWNOACTIVATE
+		case Configure:
+			hostShowWindow.Call(hwnd, 5) // SW_SHOW
 		}
-		hostShowWindow.Call(hwnd, show)
 	}
 	h.creating = false
 	if h.stopping {

@@ -5,7 +5,9 @@ The saver needs the Microsoft Edge WebView2 Evergreen Runtime.
 https://developer.microsoft.com/microsoft-edge/webview2/
 
 Extract Matrix v1.scr to a folder you plan to keep. The file is an unsigned
-Windows program. Only run a copy from a source you trust.
+Windows program. Windows may display a security warning or block downloaded
+screen savers. Only run a copy from a source you trust and follow your
+device’s security policy.
 
 Right-click the file and choose Configure to change the rain and save your
 settings with OK. Choose Test to try it before installation. Moving the mouse

@@ -36,6 +36,7 @@ func alert(message string) {
 }
 
 func run(cmd Command) error {
+	setDisplayScaling()
 	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && err != windows.Errno(1) {
 		return fmt.Errorf("initialize Windows COM: %w", err)
 	}

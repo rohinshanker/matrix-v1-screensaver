@@ -51,10 +51,12 @@ architectures. Keep Windows sign-in and power settings unchanged.
 
 1. Right-click `Matrix v1.scr`, choose **Configure** and change the sliders,
    scripts, colours and toggles. Confirm the live preview changes. Check
-   Cancel, Escape, Defaults and OK, then reopen to verify persistence.
+   Cancel, Escape, Defaults and OK, then reopen to verify persistence. Opening
+   Configure twice should bring forward the existing window.
 2. Choose **Install** and select Matrix v1. Confirm the miniature preview
    animates without taking focus and stops when the selection changes.
-3. Start **Preview**. Check every monitor, including a secondary display to
+3. Start **Preview**. Check that all screens turn black before the rain starts.
+   Check every monitor, including a secondary display to
    the left and displays with different scaling. Check distinct colours, then
    enable **Same colour on each screen** and verify one shared colour.
 4. Verify keyboard and mouse input dismiss all windows, including during
