@@ -21,6 +21,9 @@ function seeded(seed) {
 // start() takes its randomness from Math.random. Every run sees the same rain.
 Math.random = seeded(8);
 
+// A test sets this to refuse some canvases their 2D context; see refuse().
+let refuse2d = () => false;
+
 /** A canvas that records what is drawn on it, with the pen state at the time. */
 function fakeCanvas(gl = null) {
   const canvas = {width: 0, height: 0, ops: []};
@@ -49,7 +52,7 @@ function fakeCanvas(gl = null) {
     if (kind === 'webgl2') return gl ? (canvas.gl = fakeGL(canvas, options, gl)) : null;
     assert.equal(kind, '2d');
     assert.ok(!canvas.gl, 'A canvas holds one kind of context');
-    return pen;
+    return refuse2d(canvas) ? null : pen;
   };
   canvas.listeners = {};
   canvas.addEventListener = (event, fn) => { canvas.listeners[event] = fn; };
@@ -946,8 +949,102 @@ test('a resize while the context is lost waits for the restore', () => {
   assert.equal(page.matrixRenderer, 'webgl2');
 });
 
-test('a 2D renderer that cannot resize is an error, not a fallback loop', () => {
-  const fake = fakePage({matrixNative: true});
-  fake.page.document.createElement = () => { throw new Error('no canvas'); };
-  assert.throws(() => start(fake.page), /no canvas/);
+/**
+ * Refuses the 2D context of one `kind` of canvas in `fake` while
+ * `refusing` is set: its visible canvas, the atlas (near 2048 wide) or a glow
+ * layer (at most half the page). Counts the 2D set-ups tried, each of which
+ * asks for the visible canvas's context first.
+ */
+function refuse(t, fake, kind) {
+  const tries = {count: 0, refusing: true};
+  refuse2d = canvas => {
+    if (canvas === fake.main) tries.count++;
+    const role = canvas === fake.main ? 'visible' : canvas.width > 1024 ? 'atlas' : 'layer';
+    return tries.refusing && role === kind;
+  };
+  t.after(() => { refuse2d = () => false; });
+  return tries;
+}
+
+/**
+ * Checks that `fake`, unable to set up the 2D renderer, draws nothing and
+ * tries once a tick without throwing, then draws falling 2D rain as soon as
+ * its contexts are given, telling the host each change once.
+ */
+function assertRecovers(fake, tries) {
+  const {page} = fake;
+  assert.equal(page.matrixRenderer, 'none');
+  const before = tries.count;
+  for (let i = 0; i < 40; i++) assert.equal(page.advanceMatrix(), undefined);
+  assert.equal(tries.count, before + 40, 'One set-up a tick');
+  assert.equal(frames(fake.main).length, 0);
+  assert.ok(!page.matrixRedraw());
+  tries.refusing = false;
+  assert.equal(page.advanceMatrix(), '2d');
+  assert.equal(tries.count, before + 41);
+  const glyphs = () => frames(fake.main).at(-1)
+      .filter(op => op.op === 'image').map(op => op.args.join()).join();
+  const shown = glyphs();
+  assert.equal(page.advanceMatrix(), undefined);
+  assert.equal(tries.count, before + 41, 'A drawing tick sets nothing up');
+  assert.equal(frames(fake.main).length, 3);
+  assert.notEqual(glyphs(), shown);
+}
+
+test('a fallback whose 2D set-up fails says none, draws nothing and retries', t => {
+  const fake = startGL();
+  const {gl, main, page} = fake;
+  const tries = refuse(t, fake, 'atlas');
+  loseContext(main);
+  for (let i = 0; i < 20; i++) assert.equal(page.advanceMatrix(), undefined);
+  const drawnOnGPU = glFrames(gl).length;
+  assert.equal(page.advanceMatrix(), 'none');
+  assert.equal(tries.count, 1);
+  assertRecovers(fake, tries);
+  assert.equal(glFrames(gl).length, drawnOnGPU);
+});
+
+test('a failed restore or GPU resize whose 2D set-up fails retries the same way', t => {
+  const restored = startGL();
+  const restoreTries = refuse(t, restored, 'layer');
+  loseContext(restored.main);
+  restored.gl.getProgramParameter = () => false;
+  restored.main.listeners.webglcontextrestored();
+  assert.equal(restored.page.advanceMatrix(), 'none');
+  assertRecovers(restored, restoreTries);
+
+  const resized = startGL();
+  const resizeTries = refuse(t, resized, 'visible');
+  resized.gl.getError = () => 'OUT_OF_MEMORY';
+  resized.listeners.resize();
+  assert.equal(resized.page.advanceMatrix(), 'none');
+  assertRecovers(resized, resizeTries);
+});
+
+test('without WebGL2, a refused 2D context still starts the clock and retries', t => {
+  for (const kind of ['visible', 'atlas', 'layer']) {
+    const fake = fakePage({matrixNative: true});
+    const tries = refuse(t, fake, kind);
+    start(fake.page);
+    assert.equal(typeof fake.page.advanceMatrix, 'function', kind);
+    assert.equal(tries.count, 1, kind);
+    assertRecovers(fake, tries);
+  }
+  // A browser gets its timer too.
+  const browser = fakePage();
+  const tries = refuse(t, browser, 'visible');
+  start(browser.page);
+  assert.equal(browser.page.matrixRenderer, 'none');
+  assert.equal(browser.timers.length, 1);
+  browser.timers[0].fn();
+  assert.equal(tries.count, 2);
+});
+
+test('a page with no size keeps its renderer name and sets nothing up', t => {
+  const fake = fakePage({matrixNative: true, innerWidth: 0});
+  const tries = refuse(t, fake, 'visible');
+  start(fake.page);
+  for (let i = 0; i < 10; i++) assert.equal(fake.page.advanceMatrix(), undefined);
+  assert.equal(fake.page.matrixRenderer, '2d');
+  assert.equal(tries.count, 0);
 });

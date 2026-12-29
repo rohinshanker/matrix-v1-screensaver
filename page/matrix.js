@@ -199,6 +199,13 @@ const MatrixV1 = (() => {
     }
   }
 
+  /** The 2D context of `canvas`; throws when the canvas refuses one. */
+  function context2d(canvas) {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('A canvas refused its 2D context');
+    return ctx;
+  }
+
   /** White character tiles, tinted later by the renderer. */
   class Atlas {
     constructor({doc, chars, cellW, cellH, scale, mirror}) {
@@ -212,7 +219,7 @@ const MatrixV1 = (() => {
       this.xs = new Uint16Array(chars.length);
       this.ys = new Uint16Array(chars.length);
 
-      const pen = this.canvas.getContext('2d');
+      const pen = context2d(this.canvas);
       pen.font = `bold ${cellH * FONT_SCALE * scale}px ${FONT}`;
       pen.textAlign = 'center';
       pen.textBaseline = 'middle';
@@ -258,17 +265,18 @@ const MatrixV1 = (() => {
     constructor(canvas, doc) {
       this.canvas = canvas;
       this.doc = doc;
-      this.ctx = canvas.getContext('2d');
     }
 
     layer(level) {
       const canvas = this.doc.createElement('canvas');
       canvas.width = Math.ceil(this.W / 2 ** level);
       canvas.height = Math.ceil(this.H / 2 ** level);
-      return {canvas, ctx: canvas.getContext('2d')};
+      return {canvas, ctx: context2d(canvas)};
     }
 
     resize({width, height, scale, cols, rows, cellW, cellH, settings, bag}) {
+      // Taken here, not at construction, so a refusal surfaces with the others.
+      this.ctx = context2d(this.canvas);
       Object.assign(this, {cols, rows, colour: settings.colour});
       this.W = this.canvas.width = Math.round(width * scale);
       this.H = this.canvas.height = Math.round(height * scale);
@@ -674,8 +682,10 @@ void main() {
    * `page.matrixNative` and calls `page.advanceMatrix()` once per tick,
    * because WebKit throttles timers in the saver's window. A plain browser
    * gets its own timer. `page.matrixGrid` reports the layout as {cols, rows}
-   * and `page.matrixRenderer` names the renderer, 'webgl2' or '2d'; a tick
-   * returns the name when it has changed since start or the last report.
+   * and `page.matrixRenderer` names the renderer, 'webgl2' or '2d', or
+   * 'none' while nothing can draw (yet): then each tick tries the set-up
+   * again, once. A tick returns the name when it has changed since start or
+   * the last report.
    */
   function start(page) {
     const settings = readSettings(page.matrixSettings);
@@ -693,13 +703,17 @@ void main() {
     let lostTicks = -1;  // ticks since the GPU context was lost, or -1
     let reported = null;
 
-    /** Swaps in the 2D renderer on a fresh canvas when the GPU cannot draw. */
+    /**
+     * Swaps in the 2D renderer on a fresh canvas when the GPU cannot draw. The
+     * next resize check sets it up.
+     */
     function fallBack() {
       canvas().replaceWith(canvas().cloneNode(false));
       gpu = null;
       lostTicks = -1;
       renderer = new Renderer(canvas(), page.document);
       page.matrixRenderer = '2d';
+      scale = 0;
     }
 
     function resize() {
@@ -720,10 +734,15 @@ void main() {
       const cellW = width / cols;
       try {
         renderer.resize({width, height, scale, cols, rows, cellW, cellH, settings, bag});
-      } catch (error) {
-        if (!gpu) throw error;
-        fallBack();
-        return resize();
+      } catch {
+        if (gpu) {
+          fallBack();
+          return resize();
+        }
+        // Nothing can draw: say so, and let the next tick try again.
+        page.matrixRenderer = 'none';
+        scale = 0;
+        return;
       }
       rain = new Rain({cols, rows, random: () => Math.random(), bagSize: bag.bag.length});
       frame = {
@@ -732,13 +751,11 @@ void main() {
       };
       rain.paint(frame);
       renderer.draw(frame);
+      page.matrixRenderer = gpu ? 'webgl2' : '2d';
     }
 
     function advance() {
-      if (gpu && lostTicks >= 0 && ++lostTicks > patience) {
-        fallBack();
-        resize();
-      }
+      if (gpu && lostTicks >= 0 && ++lostTicks > patience) fallBack();
       if (scale !== scaleNow()) resize();
       if (rain) {
         rain.tick();

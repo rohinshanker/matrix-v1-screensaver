@@ -82,7 +82,12 @@ times the CPU at small glyph sizes. The page swaps in the 2D renderer when:
   throttles timers in the saver's window. A context back in time keeps WebGL2.
 
 `window.matrixRenderer` names the renderer in use, and a tick returns the new
-name once after a later swap, for the view to log. The WebGL canvas keeps no
+name once after a later change, for the view to log. When the 2D renderer
+cannot be set up either, because a canvas refuses its 2D context, the name is
+`none`, nothing is drawn and the page does not throw: each tick tries the
+set-up again, once, and the first that succeeds draws and names `2d`. This
+path runs only in the page tests, with a fake canvas that refuses contexts;
+the host has no way to make WebKit refuse one. The WebGL canvas keeps no
 drawing buffer, which saves about 40 MB a copy; `window.matrixRedraw()` draws
 the current frame again, without a tick, for a check to read in the same
 evaluation.
@@ -158,6 +163,7 @@ look.
   | Swap the atlas-index bytes, read the wrong brightness byte in a pass, ignore mirror in the GPU atlas, change a GPU glow gain, or drop the tips pass | Renderers, at each of its three looks (each break checked separately) |
   | Any single change to the rain rules or settings parsing, to the 2D renderer's glow weights or compositing order, or to the bytes, draw order, blending and glow gains the GPU renderer hands WebGL in `page/matrix.js` | `tests/matrix.test.js`; the shader sources only run in the Renderers group |
   | Skip the GL error or framebuffer check at resize, excuse no lost context, miscount the lost ticks, or react to a replaced canvas's events | `tests/matrix.test.js` |
+  | After a 2D set-up fails: keep the old name, rethrow, or skip the retry; skip naming the renderer on success; accept a refused context; take the visible canvas's context at construction | `tests/matrix.test.js` (each break checked separately; page tests only) |
 
 ## Colours across displays
 
@@ -199,11 +205,13 @@ copy was on no display when it started; a second line follows once it is.
 
 Each page start, including the reload after a lost renderer, logs
 `renderer=<webgl2|2d|none>` once the page has loaded: `webgl2` is the GPU
-renderer, `2d` the fallback, and `none` a page that did not start. A page that
-swaps to 2D later logs `renderer=2d` again on its next tick. In a real showing
-every copy should log `renderer=webgl2` and nothing after it; `2d` means the
-host withheld WebGL2 or the GPU failed, and the saver then costs what the 2D
-renderer did.
+renderer, `2d` the fallback, and `none` a page that cannot draw (yet) or did
+not start. A page whose renderer changes later logs the new name on its next
+tick: `renderer=2d` after a GPU failure, or `renderer=none` and then
+`renderer=2d` once a 2D set-up that failed succeeds. In a real showing every
+copy should log `renderer=webgl2` and nothing after it; `2d` means the host
+withheld WebGL2 or the GPU failed, and the saver then costs what the 2D
+renderer did; `none` with no later `2d` means a black copy.
 
 ## Hidden copies
 

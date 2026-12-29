@@ -654,7 +654,7 @@ static NSTextField *Label(NSString *text) {
 }
 
 // Logs the renderer each page start chose: "webgl2", "2d", or "none" for a
-// page that did not start.
+// page that cannot draw (yet) or did not start.
 - (void)webView:(WKWebView *)webView didFinishNavigation:(__unused WKNavigation *)navigation {
   if (webView != _webView) return;
   const void *copy = (__bridge const void *)self;
