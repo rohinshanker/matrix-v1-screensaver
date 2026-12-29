@@ -1,6 +1,6 @@
-# matrix intel/M1 screensaver
+# Matrix v1 screen saver
 
-A macOS screen saver inspired by Jahbor's [digital rain animation](https://commons.wikimedia.org/wiki/File:Digital_rain_animation_medium_letters_shine.gif)
+A screen saver for macOS and Windows inspired by Jahobr's [digital rain animation](https://commons.wikimedia.org/wiki/File:Digital_rain_animation_medium_letters_shine.gif)
 
 the [github page](https://rohinshanker.github.io/matrix-v1-screensaver/) has a live preview with available customizations. 
 
@@ -21,9 +21,22 @@ Privacy & Security, "Open Anyway", or clear the download flag yourself:
 xattr -dr com.apple.quarantine ~/Library/Screen\ Savers/Matrix\ v1.saver
 ```
 
+## Windows test builds
+
+The Windows port builds one `Matrix v1.scr` for 64-bit Intel and AMD PCs
+(x64) and another for Windows on Arm (ARM64). Both use the same animation as
+the Mac saver. They require the [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+
+Run `python3 windows/build.py` from the repository root with Python 3.9+ and
+Go 1.23+ to create both ZIPs in `build/windows/`. Extract the matching ZIP
+to a permanent folder. Right-click the unsigned `.scr` and choose **Configure**,
+**Test** or **Install**. See the [Windows checks](docs/validation/windows.md)
+before distributing a build.
+
 ## Options
 
-Screen Saver settings, then Options:
+On macOS, open Screen Saver settings and choose **Options**. On Windows,
+choose **Settings** in Screen Saver Settings.
 
 | Option | Range | Default |
 | --- | --- | --- |
@@ -41,7 +54,7 @@ round; with fewer, the colours are shared as evenly as possible. With "Same
 colour on each screen" ticked, every display shows one colour instead, picked
 at random each time the saver comes up.
 
-## Build, test, install
+## macOS build, test and install
 
 Needs macOS 12 or newer with the Xcode command-line tools, Node.js 20 or newer
 and Python 3.9 or newer.
@@ -62,7 +75,8 @@ test host.
 
 - `page/` is the animation: a page the saver loads from its bundle and draws
   with WebGL2, or on a 2D canvas where WebGL2 is missing.
-- `src/` is the native view that hosts the page, and the options sheet.
+- `src/` contains the macOS host and options sheet.
+- `windows/` contains the Windows host, settings dialog and packaging script.
 - `preview/` is the browser preview published with GitHub Pages.
 - `tests/` holds the page tests, the offscreen host that loads the built saver,
   and the CPU and memory sampler.

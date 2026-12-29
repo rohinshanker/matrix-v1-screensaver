@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self' about:">
+<title>Matrix v1 settings</title>
+<style>
+* { box-sizing: border-box }
+body {
+  margin: 0;
+  padding: 12px;
+  background: #c0c0c0;
+  font: 14px Tahoma, Arial, sans-serif;
+  color: #101010;
+}
+main { max-width: 760px; margin: auto }
+iframe {
+  display: block;
+  width: 100%;
+  height: clamp(90px, calc(100vh - 518px), 300px);
+  background: black;
+  border: 2px inset white;
+  pointer-events: none;
+}
+fieldset { min-width: 0; margin: 10px 0; padding: 7px 12px 10px; border: 2px groove #eee }
+legend { padding: 0 5px }
+label { display: flex; gap: 6px; align-items: center; min-height: 26px; cursor: pointer }
+input { margin: 0; accent-color: navy; cursor: pointer }
+.slider { display: grid; align-items: center; grid-template-columns: 75px minmax(0,1fr) 50px }
+input[type=range] { width: 100%; min-width: 0 }
+output { text-align: right; font-variant-numeric: tabular-nums }
+.grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 3px }
+.swatch { width: 14px; height: 14px; border: 1px inset #999 }
+.share { margin-top: 6px; border-top: 1px solid #999; padding-top: 8px }
+footer { display: flex; gap: 8px; align-items: center }
+button {
+  background: silver;
+  color: black;
+  font: inherit;
+  padding: 5px 14px;
+  min-width: 76px;
+  border: 2px outset white;
+}
+button:hover { background: #d0d0d0 }
+button:active { border-style: inset }
+button:focus-visible, input:focus-visible { outline: 2px dotted navy; outline-offset: 2px }
+#ok { box-shadow: 0 0 0 1px black }
+#status { flex: 1; font-size: 13px }
+@media (max-width: 485px) {
+  body { padding: 8px }
+  .grid { grid-template-columns: repeat(2,1fr) }
+  footer { flex-wrap: wrap }
+  #status { order: 1; flex-basis: 100% }
+  iframe { height: clamp(80px, calc(100vh - 608px), 190px) }
+}
+@media (max-width: 300px) {
+  .grid { grid-template-columns: 1fr }
+  .slider { grid-template-columns: 1fr auto }
+  input[type=range] { grid-column: 1 / -1; grid-row: 2 }
+}
+</style>
+</head>
+<body>
+<main aria-label="Matrix v1 screen saver settings" data-screen="Windows screen saver settings">
+  <iframe id="rain" title="Live rain preview" tabindex="-1" data-part="Live preview"></iframe>
+  <fieldset data-part="Animation">
+    <legend>Animation</legend>
+    <div id="ranges"></div>
+    <label><input id="mirror" type="checkbox"> Mirror characters</label>
+  </fieldset>
+  <fieldset data-part="Character sets">
+    <legend>Characters</legend>
+    <div class="grid" id="scripts"></div>
+  </fieldset>
+  <fieldset data-part="Display colours">
+    <legend>Colours</legend>
+    <div class="grid" id="colours"></div>
+    <label class="share"><input id="sameColour" type="checkbox"> Same colour on each screen</label>
+  </fieldset>
+  <footer>
+    <button id="defaults" data-part="Restore defaults">Defaults</button>
+    <span role="status" id="status"></span>
+    <button id="ok" data-part="Save settings">OK</button>
+    <button id="cancel" data-part="Cancel changes">Cancel</button>
+  </footer>
+</main>
+<script>
+'use strict';
+const initial = {{.Initial}};
+const defaults = {{.Defaults}};
+const rainPage = {{.Rain}};
+const get = id => document.getElementById(id);
+const colourIDs = {{.ColourIDs}};
+const hexes = {{.Hexes}};
+const palette = Object.fromEntries(colourIDs.map((id, i) => [id, hexes[i]]));
+const ranges = [
+  ['size', 'Glyph size', 8, 56, 1],
+  ['glow', 'Glow', 0, 150, 5],
+  ['speed', 'Speed', 25, 300, 25],
+];
+for (const [id, name, min, max, step] of ranges) {
+  const row = document.createElement('div');
+  row.className = 'slider';
+  row.dataset.part = name;
+  const label = document.createElement('label');
+  label.htmlFor = id;
+  label.textContent = name;
+  const input = Object.assign(document.createElement('input'), {id, type: 'range', min, max, step});
+  const value = document.createElement('output');
+  value.id = id + 'Value';
+  value.setAttribute('for', id);
+  row.append(label, input, value);
+  get('ranges').append(row);
+}
+
+function choices(group, ids) {
+  for (const id of ids) {
+    const label = document.createElement('label');
+    const name = id === 'ice' ? 'Ice blue' : id[0].toUpperCase() + id.slice(1);
+    label.dataset.part = name;
+    label.append(Object.assign(document.createElement('input'), {type: 'checkbox', value: id}));
+    if (group === 'colours') {
+      const swatch = document.createElement('span');
+      swatch.className = 'swatch';
+      swatch.style.backgroundColor = palette[id];
+      label.append(swatch);
+    }
+    label.append(name);
+    get(group).append(label);
+  }
+}
+choices('scripts', defaults.scripts);
+choices('colours', Object.keys(palette));
+
+const groups = ['scripts', 'colours'];
+const flags = ['mirror', 'sameColour'];
+let colour;
+let timer;
+function read() {
+  const settings = {};
+  for (const [id] of ranges) settings[id] = get(id).valueAsNumber;
+  for (const id of flags) settings[id] = get(id).checked;
+  for (const id of groups) {
+    settings[id] = Array.from(get(id).querySelectorAll(':checked'), item => item.value);
+  }
+  return settings;
+}
+
+function update(message = '') {
+  get('status').textContent = message;
+  const settings = read();
+  for (const [id] of ranges) {
+    const text = settings[id] + (id === 'size' ? ' pt' : '%');
+    get(id + 'Value').value = text;
+    get(id).setAttribute('aria-valuetext', text);
+  }
+  if (!settings.colours.includes(colour)) colour = settings.colours[0];
+  settings.colour = palette[colour];
+  clearTimeout(timer);
+  timer = setTimeout(() => {
+    get('rain').srcdoc = rainPage.replace('__SETTINGS__', JSON.stringify(settings));
+  }, 85);
+}
+
+function restore(settings) {
+  for (const [id] of ranges) get(id).value = settings[id];
+  for (const id of flags) get(id).checked = settings[id];
+  for (const id of groups) {
+    for (const box of get(id).querySelectorAll('input')) box.checked = settings[id].includes(box.value);
+  }
+  colour = settings.colours[0];
+  update();
+}
+
+document.addEventListener('input', event => {
+  const input = event.target;
+  const group = input.closest('.grid');
+  if (group && !group.querySelector(':checked')) {
+    input.checked = true;
+    update(group.id === 'scripts' ? 'Keep one character set.' : 'Keep one colour.');
+    return;
+  }
+  if (group === get('colours') && input.checked) colour = input.value;
+  update();
+});
+get('defaults').onclick = () => restore(defaults);
+get('ok').onclick = () => window.chrome.webview.postMessage('save:' + JSON.stringify(read()));
+get('cancel').onclick = () => window.chrome.webview.postMessage('cancel');
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape') get('cancel').click();
+  if (event.key === 'Enter' && event.target.tagName !== 'BUTTON') get('ok').click();
+});
+restore(initial);
+</script>
+</body>
+</html>
