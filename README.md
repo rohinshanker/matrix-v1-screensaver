@@ -1,21 +1,10 @@
-# Matrix v1
+# matrix intel/M1 screensaver
 
-A macOS screen saver of digital rain. Characters stay in their cells and falling
-drops light them, each with a white tip and a fading trail. The rain mixes Latin
-letters, digits and symbols with half-width katakana, Cyrillic, Greek, kanji,
-Hangul, Devanagari and Hebrew.
+A macOS screen saver inspired by Jahbor's [digital rain animation](https://commons.wikimedia.org/wiki/File:Digital_rain_animation_medium_letters_shine.gif)
 
-The look follows Jahobr's
-[Digital rain animation](https://commons.wikimedia.org/wiki/File:Digital_rain_animation_medium_letters_shine.gif)
-generator (Wikimedia Commons, CC0).
+the [github page](https://rohinshanker.github.io/matrix-v1-screensaver/) has a live preview with available customizations. 
 
-## Preview
-
-[Try the rain in a browser](https://rohinshanker.github.io/matrix-v1-screensaver/).
-The page is a preview of the look with the same options; the saver itself is
-the download below.
-
-## Download
+## download links
 
 For macOS 12 or newer:
 
