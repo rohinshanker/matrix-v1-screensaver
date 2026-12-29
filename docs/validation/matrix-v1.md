@@ -89,6 +89,7 @@ displays" for what the real host did.
   | Evaluate nothing in `-animateOneFrame` | Full-size: "Rain froze" |
   | Ignore visibility; ignore the one-second grace; suppress without another visible copy; suppress previews | Hidden copies: pure visibility rule (each break checked separately) |
   | Never resume a suppressed copy; delay resumption | Hidden copies: fallback must resume immediately (each break checked separately) |
+  | Count a visible preview as covering its display; give a hidden copy its page back on a repeat start | Hidden copies |
   | Any single change to the rain rules, glow weights, compositing order or settings parsing in `page/matrix.js` | `tests/matrix.test.js` |
 
 ## Colours across displays
@@ -131,14 +132,16 @@ copy was on no display when it started; a second line follows once it is.
 
 ## Hidden copies
 
-Every start creates a page immediately. A full-size animating copy releases
+A fresh start creates a page immediately. A full-size animating copy releases
 its web view after one continuous second hidden, measured with system uptime,
-only while another animating copy on its display reports visible. It stays
-black and animating, retains its colour and display membership, and continues
-checking input, settings and display changes. The next frame recreates its
-page immediately when it becomes visible or no other copy reports visible.
-Previews and copies on no display always draw. When visibility is unavailable
-(all copies report hidden), every copy draws as before.
+only while another full-size animating copy on its display reports visible. It
+stays black and animating, retains its colour and display membership, and
+continues checking input, settings and display changes; a repeat start with
+nothing changed leaves it as it is. The next frame recreates its page
+immediately when it becomes visible or no other full-size copy reports
+visible. Previews and copies on no display always draw, and a visible preview
+does not stand in for its display. When visibility is unavailable (all copies
+report hidden), every copy draws as before.
 
 The overridable `matrixIsVisible` reads `NSWindowOcclusionStateVisible`.
 The probe supplies visibility explicitly, defaulting to hidden. `Hidden copies`

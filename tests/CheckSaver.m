@@ -912,6 +912,10 @@ static void CheckHiddenCopies(Class probe) {
   [back animateOneFrame];
   Check(Web(back) != nil, @"Hidden copies: fallback must resume immediately");
   CheckPage(Web(back), colour);
+  SetVisible(preview, YES);
+  [back animateOneFrame];
+  Check(Web(back) != nil, @"Hidden copies: a visible preview stood in for the display");
+  SetVisible(preview, NO);
   SetVisible(front, YES);
   [back animateOneFrame];
   Check(!Web(back), @"Hidden copies: continuously hidden copy did not yield again");
@@ -963,11 +967,8 @@ static void CheckHiddenCopies(Class probe) {
   Check(!Web(back), @"Hidden copies: expected suppression before repeat start");
   NSString *keptColour = back.matrixColour;
   Start(back);
-  Check(Web(back) && [back.matrixColour isEqual:keptColour],
-        @"Hidden copies: repeat start failed to recreate the page with its colour");
-  Run(1.3);
-  WaitFor(^BOOL { return !Web(back); }, 3,
-          @"Hidden copies: repeat start did not yield after grace");
+  Check(!Web(back) && back.isAnimating && [back.matrixColour isEqual:keptColour],
+        @"Hidden copies: repeat start gave a hidden copy its page back");
   SetDisplay(back, nil);
   [back animateOneFrame];
   Detach(back);

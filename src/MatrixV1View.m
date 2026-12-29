@@ -95,7 +95,8 @@ static NSArray<NSString *> *Chosen(NSArray<NSString *> *names,
 
 static void ShowChosen(NSDictionary<NSString *, NSButton *> *boxes, NSArray<NSString *> *names) {
   for (NSString *name in boxes) {
-    boxes[name].state = [names containsObject:name] ? NSControlStateValueOn : NSControlStateValueOff;
+    boxes[name].state =
+        [names containsObject:name] ? NSControlStateValueOn : NSControlStateValueOff;
   }
 }
 
@@ -295,7 +296,8 @@ static NSTextField *Label(NSString *text) {
   for (NSString *key in _switches) {
     [_defaults setBool:_switches[key].state == NSControlStateValueOn forKey:key];
   }
-  [_defaults setObject:Chosen([MatrixV1View matrixColourNames], _colours) forKey:MatrixV1ColoursKey];
+  [_defaults setObject:Chosen([MatrixV1View matrixColourNames], _colours)
+                forKey:MatrixV1ColoursKey];
   [_defaults setObject:Chosen([MatrixV1View matrixCharacterNames], _characters)
                 forKey:MatrixV1CharactersKey];
   [_defaults synchronize];
@@ -491,16 +493,9 @@ static NSTextField *Label(NSString *text) {
       [MatrixV1View matrixSettingsFromDefaults:[self matrixDefaults]];
   NSNumber *display = [self matrixDisplayKey];
   if (self.isAnimating) {
-    // A running copy keeps its page, and so its colour, unless something changed.
-    if ([settings isEqual:_settings] && SameDisplay(display, _display)) {
-      if (!_webView) {
-        _hiddenSince = [self matrixIsVisible] ? 0 : NSProcessInfo.processInfo.systemUptime;
-        [self matrixCreatePage];
-        os_log(Log(), "%p drawing=1 visible=%d display=%{public}@", self,
-               [self matrixIsVisible], _display);
-      }
-      return;
-    }
+    // A running copy keeps its page, or its place without one, and so its
+    // colour, unless something changed.
+    if ([settings isEqual:_settings] && SameDisplay(display, _display)) return;
     [self stopAnimation];
   }
   _settings = settings;
@@ -511,8 +506,9 @@ static NSTextField *Label(NSString *text) {
                          : [MatrixV1View matrixColourFrom:choices
                                                forDisplay:display
                                                     taken:[MatrixV1View matrixTakenColours]];
-  os_log(Log(), "%p start display=%{public}@ colour=%{public}@ shared=%d preview=%d visible=%d", self,
-         display, _matrixColour, shared, self.isPreview, [self matrixIsVisible]);
+  os_log(Log(),
+         "%p start display=%{public}@ colour=%{public}@ shared=%d preview=%d visible=%d",
+         self, display, _matrixColour, shared, self.isPreview, [self matrixIsVisible]);
   _hiddenSince = [self matrixIsVisible] ? 0 : NSProcessInfo.processInfo.systemUptime;
   _diagnosticAt = NSProcessInfo.processInfo.systemUptime + 1;
 
@@ -600,9 +596,10 @@ static NSTextField *Label(NSString *text) {
   NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
   if (_diagnosticAt && now >= _diagnosticAt) {
     NSWindow *window = self.window;
-    os_log(Log(), "%p window occlusionState=%lu isOnActiveSpace=%d isVisible=%d level=%ld number=%ld",
-           self, (unsigned long)window.occlusionState, window.isOnActiveSpace, window.isVisible,
-           (long)window.level, (long)window.windowNumber);
+    os_log(Log(),
+           "%p window occlusionState=%lu isOnActiveSpace=%d isVisible=%d level=%ld number=%ld",
+           self, (unsigned long)window.occlusionState, window.isOnActiveSpace,
+           window.isVisible, (long)window.level, (long)window.windowNumber);
     _diagnosticAt = 0;
   }
   if ([self matrixShouldReleaseAt:NSProcessInfo.processInfo.systemUptime]) {
@@ -619,8 +616,9 @@ static NSTextField *Label(NSString *text) {
   else if (!_hiddenSince) _hiddenSince = now;
   BOOL anotherVisible = NO;
   for (MatrixV1View *copy in Copies()) {
-    if (copy != self && copy.isAnimating && SameDisplay(_display, [copy matrixDisplayKey]) &&
-        [copy matrixIsVisible]) {
+    // A preview is a small window, so seeing it says nothing about the display.
+    if (copy != self && copy.isAnimating && !copy.isPreview &&
+        SameDisplay(_display, [copy matrixDisplayKey]) && [copy matrixIsVisible]) {
       anotherVisible = YES;
       break;
     }
