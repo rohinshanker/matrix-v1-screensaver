@@ -6,8 +6,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Keys of the look settings, in the saver's defaults and in settings
 // dictionaries. In the options sheet each control's identifier is its key;
-// a slider's value label adds "Value" and a colour's checkbox is
-// "Colour-<name>" and a character checkbox is "Characters-<id>". The buttons are "Defaults", "Cancel" and "OK".
+// a slider's value label adds "Value", a colour's checkbox is
+// "Colour-<name>" and a character set's is "Characters-<id>". The buttons
+// are "Defaults", "Cancel" and "OK".
 static NSString *const MatrixV1GlyphSizeKey = @"GlyphSize";  // points, 8 to 56
 static NSString *const MatrixV1GlowKey = @"Glow";            // percent, 0 to 150 in fives
 static NSString *const MatrixV1SpeedKey = @"Speed";          // percent, 25 to 300 in 25s

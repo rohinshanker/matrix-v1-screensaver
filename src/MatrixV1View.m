@@ -193,7 +193,9 @@ static NSTextField *Label(NSString *text) {
   for (NSInteger row = 3; row < 6; row++) {
     [grid mergeCellsInHorizontalRange:NSMakeRange(1, 2) verticalRange:NSMakeRange(row, 1)];
   }
-  [grid cellAtColumnIndex:0 rowIndex:3].yPlacement = NSGridCellPlacementTop;
+  for (NSNumber *row in @[@3, @5]) {  // labels of the tick-box groups
+    [grid cellAtColumnIndex:0 rowIndex:row.integerValue].yPlacement = NSGridCellPlacementTop;
+  }
 
   NSStackView *buttons = [NSStackView stackViewWithViews:@[]];
   [buttons addView:[self buttonTitled:@"Defaults" action:@selector(restoreDefaults:) key:@""]
