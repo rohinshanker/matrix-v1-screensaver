@@ -51,9 +51,9 @@ static id Evaluate(WKWebView *web, NSString *expression) {
   return value;
 }
 
-/// Waits for `view` to log that its page started with `renderer`. Reads only
-/// this process's own log, which needs no permission.
-static void CheckRendererLogged(NSView *view, NSString *renderer) {
+/// Waits for `view` to log, after `since`, that its page draws with `renderer`.
+/// Reads only this process's own log, which needs no permission.
+static void CheckRendererLogged(NSView *view, NSString *renderer, NSDate *since) {
   NSString *line = [NSString stringWithFormat:@"%p renderer=%@", view, renderer];
   WaitFor(^BOOL {
     NSError *error = nil;
@@ -64,7 +64,10 @@ static void CheckRendererLogged(NSView *view, NSString *renderer) {
                                                          @"local.matrix-v1.screensaver"];
     for (OSLogEntry *entry in [store entriesEnumeratorWithOptions:0 position:nil
                                                         predicate:ours error:&error]) {
-      if ([entry.composedMessage isEqual:line]) return YES;
+      if ([entry.date compare:since] != NSOrderedAscending &&
+          [entry.composedMessage isEqual:line]) {
+        return YES;
+      }
     }
     return NO;
   }, 6, [@"Expected the log line " stringByAppendingString:line]);
@@ -272,6 +275,31 @@ static void CheckPage(WKWebView *web, NSString *colour) {
   WaitFor(^BOOL { return [Evaluate(web, @"window.matrixRenderer === 'webgl2'") boolValue]; }, 6,
           @"The page must draw with WebGL2");
   CheckRain(web, colour);
+}
+
+/// Waits for the page of `view` to give way to the 2D renderer, then for green
+/// rain that keeps falling and a log line saying so after `since`.
+static void CheckFellBack(MatrixV1View *view, NSDate *since, NSString *failure) {
+  WKWebView *web = Web(view);
+  WaitFor(^BOOL {
+    return !web.loading && [Evaluate(web, @"window.matrixRenderer === '2d'") boolValue];
+  }, 8, failure);
+  CheckRain(web, @"green");
+  NSString *const frame = @"matrixRedraw(), matrix.toDataURL()";
+  NSString *shown = Evaluate(web, frame);
+  WaitFor(^BOOL { return ![shown isEqual:Evaluate(web, frame)]; }, 5, @"The 2D fallback froze");
+  CheckRendererLogged(view, @"2d", since);
+}
+
+/// Hides WebGL2 from every page `web` loads from now on.
+static void HideWebGL2(WKWebView *web) {
+  [web.configuration.userContentController addUserScript:[[WKUserScript alloc]
+      initWithSource:@"const getContext = HTMLCanvasElement.prototype.getContext;"
+                      "HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {"
+                      "  return kind === 'webgl2' ? null"
+                      "                           : getContext.call(this, kind, ...rest); };"
+       injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+    forMainFrameOnly:YES]];
 }
 
 static NSDictionary *PageSettings(WKWebView *web) {
@@ -531,7 +559,14 @@ static void CheckMode(Class probe, BOOL preview) {
     NSString *restored = Evaluate(web, frame);
     WaitFor(^BOOL { return ![restored isEqual:Evaluate(web, frame)]; }, 5,
             @"Rain froze after the GPU context came back");
+    // A context that stays lost gives way to the 2D canvas after about two
+    // seconds of ticks.
+    NSDate *lostAt = NSDate.date;
+    Evaluate(web, @"matrix.getContext('webgl2').getExtension('WEBGL_lose_context')"
+                   ".loseContext(); void 0");
+    CheckFellBack(view, lostAt, @"A GPU context that stayed lost kept the canvas black");
     // WebKit reports a lost renderer to the delegate, which must load the page again.
+    NSDate *reloadAt = NSDate.date;
     Evaluate(web, @"window.beforeReload = true; void 0");
     [web.navigationDelegate webViewWebContentProcessDidTerminate:web];
     WaitFor(^BOOL {
@@ -539,24 +574,25 @@ static void CheckMode(Class probe, BOOL preview) {
                                             "typeof advanceMatrix === 'function'") boolValue];
     }, 8, @"The page was not loaded again after its process ended");
     CheckPage(web, @"green");
-    CheckRendererLogged(view, @"webgl2");
-    // Where WebGL2 is missing the 2D canvas draws, and the log says so.
-    [web.configuration.userContentController addUserScript:[[WKUserScript alloc]
-        initWithSource:@"const getContext = HTMLCanvasElement.prototype.getContext;"
-                        "HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {"
-                        "  return kind === 'webgl2' ? null"
-                        "                           : getContext.call(this, kind, ...rest); };"
-         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
-      forMainFrameOnly:YES]];
+    CheckRendererLogged(view, @"webgl2", reloadAt);
+    // A restore whose shaders no longer build gives way to the 2D canvas.
+    NSDate *brokenAt = NSDate.date;
+    Evaluate(web, @"(() => { const gl = matrix.getContext('webgl2');"
+                   "  const lose = gl.getExtension('WEBGL_lose_context');"
+                   "  gl.shaderSource = shader =>"
+                   "      WebGL2RenderingContext.prototype.shaderSource.call(gl, shader, 'broken');"
+                   "  lose.loseContext(); setTimeout(() => lose.restoreContext(), 200); })()");
+    CheckFellBack(view, brokenAt, @"A failed GPU restore kept the canvas black");
+    // Where WebGL2 is missing the 2D canvas draws from the start.
+    NSDate *hiddenAt = NSDate.date;
+    Evaluate(web, @"window.beforeHiding = true; void 0");
+    HideWebGL2(web);
     [web reload];
     WaitFor(^BOOL {
-      return !web.loading && [Evaluate(web, @"window.matrixRenderer === '2d'") boolValue];
-    }, 8, @"The page did not fall back to the 2D canvas");
-    CheckRain(web, @"green");
-    NSString *flat = Evaluate(web, frame);
-    WaitFor(^BOOL { return ![flat isEqual:Evaluate(web, frame)]; }, 5,
-            @"The 2D fallback froze");
-    CheckRendererLogged(view, @"2d");
+      return !web.loading &&
+             [Evaluate(web, @"typeof beforeHiding === 'undefined'") boolValue];
+    }, 8, @"The page did not load again without WebGL2");
+    CheckFellBack(view, hiddenAt, @"The page did not fall back to the 2D canvas");
     CheckUnrelatedStops(view);
     SimulateUnlock(view);
     Check(!view.isAnimating && !view.subviews.count && !view.matrixColour,

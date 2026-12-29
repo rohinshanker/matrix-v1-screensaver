@@ -59,9 +59,10 @@ function fakeCanvas(gl = null) {
 /**
  * A WebGL2 context that records each call with the bound framebuffer, program
  * and blending. Constants read as their names; uniforms come from the shader
- * sources. `failLink` makes every program fail to link.
+ * sources. `failLink` makes every program fail to link; other options
+ * replace methods, for a context that reports errors.
  */
-function fakeGL(canvas, options, {failLink = false} = {}) {
+function fakeGL(canvas, options, {failLink = false, ...broken} = {}) {
   const calls = [];
   const state = {fbo: null, program: null, blend: false, func: null, blendColor: null};
   let next = 0;
@@ -99,11 +100,16 @@ function fakeGL(canvas, options, {failLink = false} = {}) {
     disable(cap) { if (cap === 'BLEND') state.blend = false; },
     blendFunc(...func) { state.func = func; },
     blendColor(...rgba) { state.blendColor = rgba; },
+    // A healthy context; a test replaces these to break it.
+    isContextLost: () => false,
+    getError: () => 'NO_ERROR',
+    checkFramebufferStatus: () => 'FRAMEBUFFER_COMPLETE',
   };
   function record(fn, ...args) {
     calls.push({fn, args, fbo: state.fbo, program: state.program, blend: state.blend,
                 func: state.func, blendColor: state.blendColor});
   }
+  Object.assign(gl, broken);
   return new Proxy(gl, {
     get(target, name) {
       if (name in target) return target[name];
@@ -636,8 +642,9 @@ test('script selection filters bad ids and draws only the chosen alphabets', () 
 function startGL(overrides = {}, seed = 9, gl = {}) {
   Math.random = seeded(seed);
   const fake = fakePage({matrixNative: true, ...overrides}, gl);
+  const first = fake.main;
   start(fake.page);
-  return {...fake, gl: fake.main.gl};
+  return Object.assign(fake, {gl: first.gl});
 }
 
 /** Splits recorded GL calls into frames; each starts by clearing the canvas. */
@@ -830,4 +837,117 @@ test('a lost GPU context is kept for restoring, then rebuilt and drawn again', (
   page.advanceMatrix();
   assert.equal(glFrames(gl).length, before + 2);
   assert.equal(gl.calls.filter(call => call.fn === 'generateMipmap').length, 2);
+});
+
+/** Loses the context of `canvas`, as WebKit reports it. */
+function loseContext(canvas) {
+  let prevented = false;
+  canvas.listeners.webglcontextlost({preventDefault: () => { prevented = true; }});
+  assert.ok(prevented, 'The page must ask for the context back');
+}
+
+/** Checks that `fake` now draws ticks with the 2D renderer on a fresh canvas. */
+function assertFellBack(fake, gpuCanvas) {
+  assert.equal(fake.page.matrixRenderer, '2d');
+  assert.notEqual(fake.main, gpuCanvas);
+  assert.deepEqual([fake.main.width, fake.main.height], [1440, 680]);
+  const drawn = frames(fake.main).length;
+  assert.ok(drawn >= 1);
+  fake.page.advanceMatrix();
+  assert.equal(frames(fake.main).length, drawn + 1);
+}
+
+test('a restore that cannot rebuild hands the rain to the 2D renderer', () => {
+  const fake = startGL();
+  const {gl, main, page} = fake;
+  loseContext(main);
+  gl.getProgramParameter = () => false;  // the shaders no longer link
+  main.listeners.webglcontextrestored();
+  assert.equal(page.matrixRenderer, '2d');
+  assert.equal(page.advanceMatrix(), '2d', 'The host must hear of the change once');
+  assert.equal(page.advanceMatrix(), undefined);
+  assertFellBack(fake, main);
+  // The replaced canvas may still report its context; nothing changes.
+  const canvas = fake.main;
+  loseContext(main);
+  main.listeners.webglcontextrestored();
+  for (let i = 0; i < 40; i++) assert.equal(page.advanceMatrix(), undefined);
+  assert.equal(fake.main, canvas);
+  assert.equal(page.matrixRenderer, '2d');
+});
+
+test('a context that stays lost for about two seconds of ticks gives way to 2D', () => {
+  for (const [speed, patience] of [[100, 20], [50, 10], [300, 60]]) {
+    const fake = startGL({matrixSettings: {speed}});
+    const {gl, main, page} = fake;
+    page.advanceMatrix();
+    loseContext(main);
+    for (let i = 0; i < patience; i++) assert.equal(page.advanceMatrix(), undefined);
+    assert.equal(page.matrixRenderer, 'webgl2');
+    assert.equal(fake.main, main);
+    const drawnOnGPU = glFrames(gl).length;
+    assert.equal(page.advanceMatrix(), '2d');
+    assert.equal(glFrames(gl).length, drawnOnGPU);
+    assertFellBack(fake, main);
+  }
+});
+
+test('a context restored in time keeps the GPU renderer', () => {
+  const {gl, main, page} = startGL();
+  loseContext(main);
+  for (let i = 0; i < 20; i++) page.advanceMatrix();
+  main.listeners.webglcontextrestored();
+  for (let i = 0; i < 40; i++) assert.equal(page.advanceMatrix(), undefined);
+  assert.equal(page.matrixRenderer, 'webgl2');
+  // Losing it again starts a fresh count.
+  loseContext(main);
+  for (let i = 0; i < 20; i++) page.advanceMatrix();
+  assert.equal(page.matrixRenderer, 'webgl2');
+  assert.ok(glFrames(gl).length > 80);
+});
+
+test('a GPU resize that reports an error or an incomplete layer gives way to 2D', () => {
+  for (const broken of [{getError: () => 'OUT_OF_MEMORY'},
+                        {checkFramebufferStatus: () => 'FRAMEBUFFER_INCOMPLETE_ATTACHMENT'}]) {
+    // Healthy at start, broken by the next resize.
+    const fake = startGL();
+    const {gl, main, page, listeners} = fake;
+    let checks = 0;
+    gl.getError = () => (checks++, 'NO_ERROR');
+    for (let i = 0; i < 5; i++) page.advanceMatrix();
+    assert.equal(checks, 0, 'Frames must not ask the GPU for errors');
+    listeners.resize();
+    assert.equal(checks, 1, 'A resize asks once');
+    assert.equal(page.matrixRenderer, 'webgl2');
+    Object.assign(gl, broken);
+    listeners.resize();
+    assert.equal(page.advanceMatrix(), '2d');
+    assertFellBack(fake, main);
+
+    // Broken from the first resize: the page starts with 2D and says so at once.
+    const early = startGL({}, 9, broken);
+    assert.equal(early.page.matrixRenderer, '2d');
+    assert.equal(early.page.advanceMatrix(), undefined);
+    assertFellBack(early, early.gl.canvas);
+  }
+});
+
+test('a resize while the context is lost waits for the restore', () => {
+  const {gl, main, page, listeners} = startGL();
+  loseContext(main);
+  gl.isContextLost = () => true;
+  gl.getError = () => 'CONTEXT_LOST_WEBGL';
+  listeners.resize();
+  assert.equal(page.matrixRenderer, 'webgl2');
+  gl.isContextLost = () => false;
+  gl.getError = () => 'NO_ERROR';
+  main.listeners.webglcontextrestored();
+  assert.equal(page.advanceMatrix(), undefined);
+  assert.equal(page.matrixRenderer, 'webgl2');
+});
+
+test('a 2D renderer that cannot resize is an error, not a fallback loop', () => {
+  const fake = fakePage({matrixNative: true});
+  fake.page.document.createElement = () => { throw new Error('no canvas'); };
+  assert.throws(() => start(fake.page), /no canvas/);
 });

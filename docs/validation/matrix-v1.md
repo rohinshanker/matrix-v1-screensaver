@@ -51,8 +51,9 @@ real WebKit:
   input-age release and a fresh restart, for full-size and preview copies;
 - a preview with the grid of its full screen, down to the smallest glyphs;
 - every page draws with WebGL2 and its copy logs `renderer=webgl2`; the rain
-  goes on after its GPU context is lost and restored; with WebGL2 hidden from
-  the page, the 2D fallback draws in the right colour and logs `renderer=2d`;
+  goes on after its GPU context is lost and restored; a context that stays
+  lost, a restore whose shaders fail, and a page with WebGL2 hidden each end in
+  2D rain of the right colour that keeps falling, logged as `renderer=2d`;
 - the options sheet's 31 controls, including nine character tick-boxes in three
   rows, both last-ticked rules, layout, Cancel, OK and Defaults, presented with
   `beginSheet:completionHandler:` as the system host does and as a plain window;
@@ -67,14 +68,23 @@ displays" for what the real host did.
 
 The page draws with WebGL2 when the web view offers it: each cell is one
 instanced quad of its atlas tile, packed into four bytes a tick, and the
-colour, white tips, glare and glow are shader passes. Where WebGL2 is missing
-or its shaders fail to build, the page draws on a fresh canvas with the 2D
-renderer, one image per lit cell, which costs several times the CPU at small
-glyph sizes. `window.matrixRenderer` names the renderer in use. The WebGL
-canvas keeps no drawing buffer, which saves about 40 MB a copy;
-`window.matrixRedraw()` draws the current frame again, without a tick, for a
-check to read in the same evaluation. A lost GPU context is restored and
-rebuilt. The `render` mode compares the two renderers on seeded rain.
+colour, white tips, glare and glow are shader passes. Otherwise it draws on a
+fresh canvas with the 2D renderer, one image per lit cell, which costs several
+times the CPU at small glyph sizes. The page swaps in the 2D renderer when:
+
+- WebGL2 is missing or its shaders fail at start;
+- a resize ends with a GL error or an incomplete layer framebuffer, checked
+  once per resize and never per frame;
+- a lost context's restore cannot rebuild the programs;
+- a lost context stays away for two seconds' worth of ticks at the speed
+  setting (20 at the default). Ticks are counted, not timers, because WebKit
+  throttles timers in the saver's window. A context back in time keeps WebGL2.
+
+`window.matrixRenderer` names the renderer in use, and a tick returns the new
+name once after a later swap, for the view to log. The WebGL canvas keeps no
+drawing buffer, which saves about 40 MB a copy; `window.matrixRedraw()` draws
+the current frame again, without a tick, for a check to read in the same
+evaluation.
 
 ## Test rules
 
@@ -122,7 +132,11 @@ rebuilt. The `render` mode compares the two renderers on seeded rain.
   | Log a fixed renderer name, or none, at page start | Full-size: "Expected the log line … renderer=…" |
   | Keep the GPU renderer when WebGL2 is unavailable | Full-size: "The page did not fall back to the 2D canvas" |
   | Skip rebuilding after a restored GPU context | Full-size, after the restore: "Expected a correctly scaled canvas raining in green" |
+  | Rebuild a restored context without falling back when it fails | Full-size: "A failed GPU restore kept the canvas black" |
+  | Wait for a lost context forever | Full-size: "A GPU context that stayed lost kept the canvas black" |
+  | Return nothing from the tick after a swap, or ignore it in the view | Full-size: "Expected the log line … renderer=2d" |
   | Any single change to the rain rules, glow weights, compositing order, cell packing, blending or settings parsing in `page/matrix.js` | `tests/matrix.test.js` |
+  | Skip the GL error or framebuffer check at resize, excuse no lost context, miscount the lost ticks, or react to a replaced canvas's events | `tests/matrix.test.js` |
 
 ## Colours across displays
 
@@ -164,9 +178,11 @@ copy was on no display when it started; a second line follows once it is.
 
 Each page start, including the reload after a lost renderer, logs
 `renderer=<webgl2|2d|none>` once the page has loaded: `webgl2` is the GPU
-renderer, `2d` the fallback, and `none` a page that did not start. In a real
-showing every copy should log `renderer=webgl2`; `2d` there means the host
-withholds WebGL2 and the saver costs what the 2D renderer did.
+renderer, `2d` the fallback, and `none` a page that did not start. A page that
+swaps to 2D later logs `renderer=2d` again on its next tick. In a real showing
+every copy should log `renderer=webgl2` and nothing after it; `2d` means the
+host withheld WebGL2 or the GPU failed, and the saver then costs what the 2D
+renderer did.
 
 ## Hidden copies
 
