@@ -30,11 +30,26 @@ receiver and exercises the settings and both animation modes. Screenshots,
 the accessibility tree and the generated pages go to `build/windows/ui/`.
 This checks browser behaviour independently of the Windows host.
 
+## Windows 11 on Arm in a VM
+
+Extract the ARM64 and x64 ZIPs into separate folders. In an Arm64 guest,
+run the checks below twice, first with the ARM64 build and then with x64
+under emulation. In Task Manager's Details tab, use **Select columns** to
+check the architecture and image path. Close the first settings window
+before switching builds. A second launch can bring the existing window
+to the front.
+
+Save a non-default configuration in one build and reopen it in the other.
+Both use the same Windows user profile. Use two displays to check shared
+and independent colours. Record any single-display limitation. Report these
+as VM results. Physical GPU behaviour and native Intel or AMD execution
+require separate checks.
+
 ## On each Windows architecture
 
 Use a Windows desktop with the WebView2 Evergreen Runtime. From the source
-tree in PowerShell, run the native test executable matching the machine.
-For ARM64, replace `x64` below with `arm64`.
+tree in PowerShell, run the test executable matching the build under test.
+In a Windows 11 Arm guest run both, using `arm64` and then `x64` below.
 
 ```powershell
 $env:MATRIX_WINDOWS_SMOKE = "1"
@@ -50,7 +65,9 @@ Before release, extract the matching ZIP and check the following on both
 architectures. Keep Windows sign-in and power settings unchanged.
 
 1. Right-click `Matrix v1.scr`, choose **Configure** and change the sliders,
-   scripts, colours and toggles. Confirm the live preview changes. Check
+   scripts, colours and toggles. Select each of the nine character sets
+   alone and try each of the five colours. Inspect the moving preview for
+   missing glyphs, replacement boxes and incorrect colours. Check
    Cancel, Escape, Defaults and OK, then reopen to verify persistence. Opening
    Configure twice should bring forward the existing window.
 2. Choose **Install** and select Matrix v1. Confirm the miniature preview

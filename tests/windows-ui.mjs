@@ -89,6 +89,43 @@ async function check(page, dir, [settings, show, preview]) {
     minimum.size === 8 && events[2] === 'cancel' && events[3] === 'cancel', 'settings bridge');
   const tree = await page.locator('body').ariaSnapshot();
   assert((tree.match(/checkbox "/g) || []).length === 16, 'accessible checkbox count');
+  // Check live settings and save messages. Save each script alone for visual inspection.
+  await page.locator('#defaults').click();
+  const scripts = ['latin','digits','katakana','cyrillic','greek','kanji','hangul','devanagari','hebrew'];
+  const palette = [
+    ['green','#00ff00'], ['amber','#ffb000'], ['ice','#59c8ff'],
+    ['crimson','#ff3030'], ['violet','#b06cff'],
+  ];
+  const selectOnly = async (group, value) => {
+    await page.locator('#' + group + ' input[value="' + value + '"]').check();
+    const others = page.locator('#' + group + ' input:not([value="' + value + '"])');
+    for (const box of await others.all()) await box.uncheck();
+  };
+  for (const [index, script] of scripts.entries()) {
+    const [colour, hex] = palette[index % palette.length];
+    await selectOnly('scripts', script);
+    await selectOnly('colours', colour);
+    // The preview replaces its frame document after a short debounce.
+    await page.waitForFunction(({script, colour, hex}) => {
+      const rain = document.getElementById('rain').contentWindow;
+      return rain.matrixGrid?.rows > 0 && rain.matrixSettings.scripts.join() === script &&
+        rain.matrixSettings.colours.join() === colour && rain.matrixSettings.colour === hex;
+    }, {script, colour, hex}, {timeout: 5000});
+    const rain = page.locator('#rain');
+    const documentStart = () => rain.evaluate(el => el.contentWindow.performance.timeOrigin);
+    const start = await documentStart();
+    const first = await rain.screenshot();
+    await page.waitForTimeout(460);
+    const second = await rain.screenshot({path: dir + '/rain-' + script + '.png'});
+    assert(start === await documentStart(), script + ' preview reloaded between frames');
+    assert(!first.equals(second), script + ' preview did not animate');
+    const before = await page.evaluate(() => window.messages.length);
+    await page.locator('#ok').click();
+    const saved = await page.evaluate(i => window.messages[i], before);
+    assert(saved?.startsWith('save:'), script + ' missing save event');
+    const values = JSON.parse(saved.slice(5));
+    assert(values.scripts.join() === script && values.colours.join() === colour, script + ' save mismatch');
+  }
   const renderers = [];
   for (const [name, html, width, height] of [['show',show,1280,800],['preview',preview,240,150]]) {
     await page.goto('about:blank');
