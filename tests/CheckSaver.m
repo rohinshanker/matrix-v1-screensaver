@@ -7,6 +7,7 @@
 //                                          run a three-display Mac's copies for measure.py
 //   check <bundle> render <png> <size> <glow> <width> <height> <ticks>
 //                                          save one seeded frame to compare renderers
+#import <OSLog/OSLog.h>
 #import <ScreenSaver/ScreenSaver.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
@@ -48,6 +49,25 @@ static id Evaluate(WKWebView *web, NSString *expression) {
   }];
   WaitFor(^BOOL { return done; }, 6, @"JavaScript timed out");
   return value;
+}
+
+/// Waits for `view` to log that its page started with `renderer`. Reads only
+/// this process's own log, which needs no permission.
+static void CheckRendererLogged(NSView *view, NSString *renderer) {
+  NSString *line = [NSString stringWithFormat:@"%p renderer=%@", view, renderer];
+  WaitFor(^BOOL {
+    NSError *error = nil;
+    OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier
+                                             error:&error];
+    Check(store != nil, error.description);
+    NSPredicate *ours = [NSPredicate predicateWithFormat:@"subsystem == %@",
+                                                         @"local.matrix-v1.screensaver"];
+    for (OSLogEntry *entry in [store entriesEnumeratorWithOptions:0 position:nil
+                                                        predicate:ours error:&error]) {
+      if ([entry.composedMessage isEqual:line]) return YES;
+    }
+    return NO;
+  }, 6, [@"Expected the log line " stringByAppendingString:line]);
 }
 
 static void SaveEvidence(NSData *png, NSString *name) {
@@ -519,7 +539,8 @@ static void CheckMode(Class probe, BOOL preview) {
                                             "typeof advanceMatrix === 'function'") boolValue];
     }, 8, @"The page was not loaded again after its process ended");
     CheckPage(web, @"green");
-    // Where WebGL2 is missing the 2D canvas draws.
+    CheckRendererLogged(view, @"webgl2");
+    // Where WebGL2 is missing the 2D canvas draws, and the log says so.
     [web.configuration.userContentController addUserScript:[[WKUserScript alloc]
         initWithSource:@"const getContext = HTMLCanvasElement.prototype.getContext;"
                         "HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {"
@@ -535,6 +556,7 @@ static void CheckMode(Class probe, BOOL preview) {
     NSString *flat = Evaluate(web, frame);
     WaitFor(^BOOL { return ![flat isEqual:Evaluate(web, frame)]; }, 5,
             @"The 2D fallback froze");
+    CheckRendererLogged(view, @"2d");
     CheckUnrelatedStops(view);
     SimulateUnlock(view);
     Check(!view.isAnimating && !view.subviews.count && !view.matrixColour,

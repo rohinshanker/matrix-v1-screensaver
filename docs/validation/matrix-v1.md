@@ -50,9 +50,9 @@ real WebKit:
 - starting, repeat starts, resizing, a lost renderer, the session unlock, the
   input-age release and a fresh restart, for full-size and preview copies;
 - a preview with the grid of its full screen, down to the smallest glyphs;
-- every page draws with WebGL2, and the rain goes on after its GPU context is
-  lost and restored; with WebGL2 hidden from the page, the 2D fallback draws in
-  the right colour;
+- every page draws with WebGL2 and its copy logs `renderer=webgl2`; the rain
+  goes on after its GPU context is lost and restored; with WebGL2 hidden from
+  the page, the 2D fallback draws in the right colour and logs `renderer=2d`;
 - the options sheet's 31 controls, including nine character tick-boxes in three
   rows, both last-ticked rules, layout, Cancel, OK and Defaults, presented with
   `beginSheet:completionHandler:` as the system host does and as a plain window;
@@ -119,6 +119,7 @@ rebuilt. The `render` mode compares the two renderers on seeded rain.
   | Never resume a suppressed copy; delay resumption | Hidden copies: fallback must resume immediately (each break checked separately) |
   | Count a visible preview as covering its display; give a hidden copy its page back on a repeat start | Hidden copies |
   | Draw with the 2D fallback where WebGL2 works | Every page check: "The page must draw with WebGL2" |
+  | Log a fixed renderer name, or none, at page start | Full-size: "Expected the log line … renderer=…" |
   | Keep the GPU renderer when WebGL2 is unavailable | Full-size: "The page did not fall back to the 2D canvas" |
   | Skip rebuilding after a restored GPU context | Full-size, after the restore: "Expected a correctly scaled canvas raining in green" |
   | Any single change to the rain rules, glow weights, compositing order, cell packing, blending or settings parsing in `page/matrix.js` | `tests/matrix.test.js` |
@@ -160,6 +161,12 @@ the same display key must show the same colour, and different keys different
 colours while enough colours are ticked; with `shared=1` every copy must show
 the same one. `display=(null)` means the
 copy was on no display when it started; a second line follows once it is.
+
+Each page start, including the reload after a lost renderer, logs
+`renderer=<webgl2|2d|none>` once the page has loaded: `webgl2` is the GPU
+renderer, `2d` the fallback, and `none` a page that did not start. In a real
+showing every copy should log `renderer=webgl2`; `2d` there means the host
+withholds WebGL2 and the saver costs what the 2D renderer did.
 
 ## Hidden copies
 
