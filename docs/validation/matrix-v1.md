@@ -244,8 +244,11 @@ copies. Plain `make measure` keeps all eight drawing, with none reporting
 visible. The JSON names the mode as `visible` (`none` or `one`); a suppressed
 copy reports zero frames per second. Both modes sample after the same settling
 period and use the same eight sizes and displays. The hold fails, and so
-measures nothing, unless every copy starts with a page and ends as its mode
-expects: all eight drawing, or three drawing and five without a page.
+measures nothing, unless every copy starts with a page showing rain and ends
+as its mode expects: a page that has ticked for each copy that should draw
+(all eight, or three) and no page for the five that yield. It does not check
+that the ticks kept coming; read that from the JSON, where each drawing copy
+should show the speed setting's frames a second.
 
 For one real showing on three displays, read the lifecycle log above. Group
 start and window diagnostic lines by copy pointer and display key. Look for
