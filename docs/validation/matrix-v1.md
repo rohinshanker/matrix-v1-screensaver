@@ -25,6 +25,14 @@ checks need a logged-in session with a display.
 - `make measure LOOK="8 100 100"` measures CPU and memory for a glyph size,
   glow and speed. It uses the bundle as built and does not rebuild it, and
   runs the same slice as `make test`; the JSON line names it.
+- `build/check "$PWD/build/Matrix v1.saver" render <png> <size> <glow> <width>
+  <height> <ticks>` saves one frame of seeded rain, the same in every build, and
+  prints the page's time per tick and its renderer. With WebGL2 that time is
+  the submission only; the GPU's work is not in it. Render two builds and diff
+  the images per channel to judge a renderer change; wrap the run in the shared
+  lock like the other checks. At 1512 × 982, 20 ticks and glow 100, WebGL2 and
+  the 2D fallback differed by more than 2 levels on under 1% of pixels at 8 and
+  34 pt, and by more than 32 only in the glare around white tips at 8 pt.
 - `make install` copies the built saver to `~/Library/Screen Savers`.
 
 ## What the offscreen host establishes
@@ -42,6 +50,9 @@ real WebKit:
 - starting, repeat starts, resizing, a lost renderer, the session unlock, the
   input-age release and a fresh restart, for full-size and preview copies;
 - a preview with the grid of its full screen, down to the smallest glyphs;
+- every page draws with WebGL2 and its copy logs `renderer=webgl2`; the rain
+  goes on after its GPU context is lost and restored; with WebGL2 hidden from
+  the page, the 2D fallback draws in the right colour and logs `renderer=2d`;
 - the options sheet's 31 controls, including nine character tick-boxes in three
   rows, both last-ticked rules, layout, Cancel, OK and Defaults, presented with
   `beginSheet:completionHandler:` as the system host does and as a plain window;
@@ -51,6 +62,19 @@ real WebKit:
 It cannot establish the lock screen, the sheet inside System Settings, or the
 colours on the real displays. See "By hand", and the log under "Colours across
 displays" for what the real host did.
+
+## Renderer
+
+The page draws with WebGL2 when the web view offers it: each cell is one
+instanced quad of its atlas tile, packed into four bytes a tick, and the
+colour, white tips, glare and glow are shader passes. Where WebGL2 is missing
+or its shaders fail to build, the page draws on a fresh canvas with the 2D
+renderer, one image per lit cell, which costs several times the CPU at small
+glyph sizes. `window.matrixRenderer` names the renderer in use. The WebGL
+canvas keeps no drawing buffer, which saves about 40 MB a copy;
+`window.matrixRedraw()` draws the current frame again, without a tick, for a
+check to read in the same evaluation. A lost GPU context is restored and
+rebuilt. The `render` mode compares the two renderers on seeded rain.
 
 ## Test rules
 
@@ -63,6 +87,10 @@ displays" for what the real host did.
   written, and a run leaves nothing in `~/Library/Preferences`.
 - Do not evaluate JavaScript during the cadence run. A query can wake a
   suspended page and hide a freeze.
+- A WebGL canvas reads back only in the task that drew it. Read it in the same
+  evaluation as `matrixRedraw()`, which draws the current frame again without
+  a tick. Read pixels with `readPixels`: copying the canvas into a 2D canvas
+  kept about 30 MB a copy alive and added 260 MB to `make measure`.
 - Savers share one host process, so Objective-C class names must be unique to
   this bundle.
 - A behaviour check is accepted once a build with that behaviour broken fails
@@ -90,7 +118,11 @@ displays" for what the real host did.
   | Ignore visibility; ignore the one-second grace; suppress without another visible copy; suppress previews | Hidden copies: pure visibility rule (each break checked separately) |
   | Never resume a suppressed copy; delay resumption | Hidden copies: fallback must resume immediately (each break checked separately) |
   | Count a visible preview as covering its display; give a hidden copy its page back on a repeat start | Hidden copies |
-  | Any single change to the rain rules, glow weights, compositing order or settings parsing in `page/matrix.js` | `tests/matrix.test.js` |
+  | Draw with the 2D fallback where WebGL2 works | Every page check: "The page must draw with WebGL2" |
+  | Log a fixed renderer name, or none, at page start | Full-size: "Expected the log line … renderer=…" |
+  | Keep the GPU renderer when WebGL2 is unavailable | Full-size: "The page did not fall back to the 2D canvas" |
+  | Skip rebuilding after a restored GPU context | Full-size, after the restore: "Expected a correctly scaled canvas raining in green" |
+  | Any single change to the rain rules, glow weights, compositing order, cell packing, blending or settings parsing in `page/matrix.js` | `tests/matrix.test.js` |
 
 ## Colours across displays
 
@@ -129,6 +161,12 @@ the same display key must show the same colour, and different keys different
 colours while enough colours are ticked; with `shared=1` every copy must show
 the same one. `display=(null)` means the
 copy was on no display when it started; a second line follows once it is.
+
+Each page start, including the reload after a lost renderer, logs
+`renderer=<webgl2|2d|none>` once the page has loaded: `webgl2` is the GPU
+renderer, `2d` the fallback, and `none` a page that did not start. In a real
+showing every copy should log `renderer=webgl2`; `2d` there means the host
+withholds WebGL2 and the saver costs what the 2D renderer did.
 
 ## Hidden copies
 

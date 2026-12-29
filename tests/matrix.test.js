@@ -22,7 +22,7 @@ function seeded(seed) {
 Math.random = seeded(8);
 
 /** A canvas that records what is drawn on it, with the pen state at the time. */
-function fakeCanvas() {
+function fakeCanvas(gl = null) {
   const canvas = {width: 0, height: 0, ops: []};
   const pen = {
     canvas, globalAlpha: 1, globalCompositeOperation: 'source-over', fillStyle: '', font: '',
@@ -44,16 +44,87 @@ function fakeCanvas() {
     fillRect(x, y, w, h) { this.record('rect', {x, y, w, h}); },
     drawImage(source, ...args) { this.record('image', {source, args}); },
   };
-  canvas.getContext = kind => (assert.equal(kind, '2d'), pen);
+  // Without a `gl` option the canvas offers no WebGL2, as in an old WebKit.
+  canvas.getContext = (kind, options) => {
+    if (kind === 'webgl2') return gl ? (canvas.gl = fakeGL(canvas, options, gl)) : null;
+    assert.equal(kind, '2d');
+    assert.ok(!canvas.gl, 'A canvas holds one kind of context');
+    return pen;
+  };
+  canvas.listeners = {};
+  canvas.addEventListener = (event, fn) => { canvas.listeners[event] = fn; };
   return canvas;
 }
 
-/** A window with one `matrix` canvas, 720 by 340 points at 2x unless told otherwise. */
-function fakePage(overrides = {}) {
-  const main = fakeCanvas();
+/**
+ * A WebGL2 context that records each call with the bound framebuffer, program
+ * and blending. Constants read as their names; uniforms come from the shader
+ * sources. `failLink` makes every program fail to link.
+ */
+function fakeGL(canvas, options, {failLink = false} = {}) {
+  const calls = [];
+  const state = {fbo: null, program: null, blend: false, func: null, blendColor: null};
+  let next = 0;
+  const object = kind => ({kind, id: next++});
+  const gl = {
+    canvas, options, calls, state,
+    createProgram: () => ({...object('program'), shaders: []}),
+    createShader: type => ({...object('shader'), type}),
+    shaderSource(shader, source) { shader.source = source; },
+    compileShader() {},
+    attachShader(program, shader) { program.shaders.push(shader); },
+    linkProgram(program) {
+      program.uniforms = [...new Set(program.shaders.flatMap(shader =>
+          [...shader.source.matchAll(/^uniform \w+ ([\w, ]+);/gm)]
+              .flatMap(match => match[1].split(', '))))];
+    },
+    getProgramParameter: (program, name) =>
+        name === 'LINK_STATUS' ? !failLink : program.uniforms.length,
+    getProgramInfoLog: () => 'link failed',
+    getAttachedShaders: program => program.shaders,
+    getShaderInfoLog: () => '',
+    getActiveUniform: (program, i) => ({name: program.uniforms[i]}),
+    getUniformLocation: (program, name) => ({program, name}),
+    getAttribLocation: (program, name) => ['cell', 'at'].indexOf(name),
+    createVertexArray: () => object('vao'),
+    createBuffer: () => object('buffer'),
+    createTexture: () => object('texture'),
+    createFramebuffer: () => object('fbo'),
+    bindFramebuffer(target, fbo) {
+      if (target !== 'READ_FRAMEBUFFER') state.fbo = fbo;
+      record('bindFramebuffer', target, fbo);
+    },
+    useProgram(program) { state.program = program; },
+    enable(cap) { if (cap === 'BLEND') state.blend = true; },
+    disable(cap) { if (cap === 'BLEND') state.blend = false; },
+    blendFunc(...func) { state.func = func; },
+    blendColor(...rgba) { state.blendColor = rgba; },
+  };
+  function record(fn, ...args) {
+    calls.push({fn, args, fbo: state.fbo, program: state.program, blend: state.blend,
+                func: state.func, blendColor: state.blendColor});
+  }
+  return new Proxy(gl, {
+    get(target, name) {
+      if (name in target) return target[name];
+      if (/^[A-Z0-9_]+$/.test(name)) return name;
+      return (...args) => record(name, ...args);
+    },
+  });
+}
+
+/**
+ * A window with one `matrix` canvas, 720 by 340 points at 2x unless told
+ * otherwise. `gl` gives that canvas a fake WebGL2 with those options.
+ */
+function fakePage(overrides = {}, gl = null) {
+  let main = fakeCanvas(gl);
   const made = [];
   const timers = [];
   const listeners = {};
+  // A replaced canvas leaves the page, and its copy takes its place.
+  main.cloneNode = () => fakeCanvas();
+  main.replaceWith = copy => { main = copy; };
   const page = {
     innerWidth: 720, innerHeight: 340, devicePixelRatio: 2,
     document: {
@@ -68,7 +139,7 @@ function fakePage(overrides = {}) {
     setInterval: (fn, delay) => { timers.push({fn, delay}); },
     ...overrides,
   };
-  return {page, main, made, timers, listeners};
+  return {page, get main() { return main; }, made, timers, listeners};
 }
 
 /** Splits the main canvas's record into frames; each starts with a black fill. */
@@ -98,9 +169,10 @@ test('settings fall back to the defaults unless valid', () => {
 });
 
 test('the bag mixes Latin with other scripts, katakana most of all', () => {
-  const {bag, unique} = buildBag();
+  const {bag, unique, tiles} = buildBag();
   assert.equal(new Set(unique).size, unique.length);
   assert.deepEqual([...new Set(bag)], unique);
+  assert.deepEqual([...tiles].map(id => unique[id]), bag);
   const share = test => bag.filter(char => test.test(char)).length / bag.length;
   const shares = {
     latin: share(/[A-Z]/), digits: share(/[0-9\-><=*|":+]/), kana: share(/[ｦ-ﾝ]/),
@@ -558,4 +630,204 @@ test('script selection filters bad ids and draws only the chosen alphabets', () 
       assert.ok(Math.abs(glyph.flip) * width <= 8 * 0.72 * 2 * 0.94 + 1e-9);
     }
   }
+});
+
+/** Starts a page on the fake WebGL2 with `seed` and returns its canvas and context. */
+function startGL(overrides = {}, seed = 9, gl = {}) {
+  Math.random = seeded(seed);
+  const fake = fakePage({matrixNative: true, ...overrides}, gl);
+  start(fake.page);
+  return {...fake, gl: fake.main.gl};
+}
+
+/** Splits recorded GL calls into frames; each starts by clearing the canvas. */
+function glFrames(gl) {
+  const result = [];
+  for (const call of gl.calls) {
+    if (call.fn === 'clear' && call.fbo === null) result.push([]);
+    if (result.length) result.at(-1).push(call);
+  }
+  return result;
+}
+
+test('the GPU renderer is chosen when WebGL2 works, with an opaque canvas', () => {
+  const {page, main, gl, timers} = startGL();
+  assert.equal(page.matrixRenderer, 'webgl2');
+  assert.deepEqual(gl.options, {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    preserveDrawingBuffer: false, powerPreference: 'low-power',
+  });
+  assert.deepEqual([main.width, main.height], [1440, 680]);
+  assert.equal(main.ops.length, 0);
+  assert.equal(timers.length, 0);
+  assert.equal(glFrames(gl).length, 1);
+  page.advanceMatrix();
+  assert.equal(glFrames(gl).length, 2);
+  // A redraw for a check repeats the frame without a tick.
+  const packed = () => gl.calls.filter(call => call.fn === 'bufferSubData').at(-1).args[2].slice();
+  const shown = packed();
+  page.matrixRedraw();
+  assert.equal(glFrames(gl).length, 3);
+  assert.deepEqual(packed(), shown);
+  page.advanceMatrix();
+  assert.notDeepEqual(packed(), shown);
+});
+
+test('without WebGL2, or when its shaders fail, the 2D renderer draws', () => {
+  const {page, main} = fakePage({matrixNative: true});
+  start(page);
+  assert.equal(page.matrixRenderer, '2d');
+  assert.equal(frames(main).length, 1);
+
+  const failed = fakePage({matrixNative: true}, {failLink: true});
+  const original = failed.main;
+  start(failed.page);
+  assert.equal(failed.page.matrixRenderer, '2d');
+  assert.notEqual(failed.main, original);
+  assert.equal(original.ops.length, 0);
+  assert.equal(frames(failed.main).length, 1);
+  failed.page.matrixRedraw();
+  assert.equal(frames(failed.main).length, 2);
+
+  // Before the page has a size there is nothing to redraw.
+  const empty = fakePage({matrixNative: true, innerWidth: 0});
+  start(empty.page);
+  assert.ok(!empty.page.matrixRedraw());
+  assert.equal(empty.main.ops.length, 0);
+});
+
+test('the GPU draws the same glyphs, places and brightness as the 2D renderer', () => {
+  Math.random = seeded(9);
+  const flat = fakePage({matrixNative: true, matrixSettings: {glow: 0}});
+  start(flat.page);
+  const {gl} = startGL({matrixSettings: {glow: 0}});
+  const atlas = flat.made[0];
+  assert.ok(atlas.ops.filter(op => op.op === 'text').length > 100);
+
+  const data = gl.calls.filter(call => call.fn === 'bufferData').map(call => call.args[1]);
+  const at = data.find(size => size instanceof Int16Array);
+  const packed = gl.calls.filter(call => call.fn === 'bufferSubData').at(-1).args[2];
+  assert.ok(data.includes(packed.byteLength));
+  const {cols, rows} = flat.page.matrixGrid;
+  assert.equal(packed.length, 4 * cols * rows);
+  assert.equal(at.length, 2 * cols * rows);
+
+  const [tileW, tileH] = frames(flat.main)[0][1].args.slice(2, 4);
+  const perRow = Math.floor(2048 / tileW);
+  // Each glyph, keyed by its tile and place, with its brightness.
+  const [frame] = frames(flat.main);
+  const tint = frame.findIndex(op => op.mode === 'multiply');
+  const expect = grey => new Map(frame.filter((op, i) => op.op === 'image' && i > 0 &&
+                                                         (grey ? i < tint : i > tint))
+      .map(op => [[...op.args.slice(0, 2), ...op.args.slice(4, 6)].join(), op.alpha]));
+  const actual = channel => {
+    const cells = new Map();
+    for (let i = 0; i < cols * rows; i++) {
+      const value = packed[4 * i + channel];
+      if (!value) continue;
+      const id = packed[4 * i + 2] | packed[4 * i + 3] << 8;
+      const tile = [(id % perRow) * tileW, Math.floor(id / perRow) * tileH];
+      cells.set([...tile, at[2 * i], at[2 * i + 1]].join(), value / 255);
+    }
+    return cells;
+  };
+  for (const grey of [true, false]) {
+    const [want, got] = [expect(grey), actual(grey ? 0 : 1)];
+    assert.ok(want.size > (grey ? 50 : 5));
+    assert.deepEqual([...got.keys()].sort(), [...want.keys()].sort());
+    // Brightness is sent as a byte: within half a step of the canvas alpha.
+    for (const [key, alpha] of want) assert.ok(Math.abs(got.get(key) - alpha) <= 0.5 / 255 + 1e-9);
+  }
+});
+
+test('a GPU frame is the coloured cells, the white tips, then the glow', () => {
+  const {gl, page} = startGL({matrixSettings: {colour: '#ffb000'}});
+  const [frame] = glFrames(gl);
+  const {cols, rows} = page.matrixGrid;
+  const uniform = (name, calls = gl.calls) =>
+      calls.filter(call => call.args[0] && call.args[0].name === name).at(-1).args.slice(1);
+  assert.deepEqual(uniform('colour'), [1, 176 / 255, 0]);
+
+  const draws = frame.filter(call => call.fn === 'drawArraysInstanced');
+  assert.deepEqual(draws.map(call => call.args),
+                   Array(3).fill(['TRIANGLE_STRIP', 0, 4, cols * rows]));
+  const passOf = call => {
+    const before = frame.slice(0, frame.indexOf(call));
+    return uniform('pass', before)[0];
+  };
+  assert.deepEqual(draws.map(passOf), [0, 1, 2]);
+  assert.deepEqual(draws.map(call => [call.fbo, call.blend, call.func]).slice(0, 2), [
+    [null, true, ['ONE', 'ONE_MINUS_SRC_ALPHA']], [null, true, ['ONE', 'ONE']],
+  ]);
+  // Full-white tips go to the quarter-size glare layer at a quarter of their size.
+  const glare = draws[2];
+  assert.notEqual(glare.fbo, null);
+  assert.deepEqual(uniform('shrink', frame.slice(0, frame.indexOf(glare))), [4]);
+  assert.deepEqual(uniform('target', frame.slice(0, frame.indexOf(glare))), [360, 170]);
+
+  // The sharp frame is shrunk into the chain, which is added back over half of it.
+  const blit = frame.find(call => call.fn === 'blitFramebuffer');
+  assert.deepEqual(blit.args, [0, 0, 1440, 680, 0, 0, 720, 340, 'COLOR_BUFFER_BIT', 'LINEAR']);
+  const last = frame.at(-1);
+  assert.equal(last.fn, 'drawArrays');
+  assert.deepEqual([last.fbo, last.blend, last.func, last.blendColor],
+                   [null, true, ['ONE', 'CONSTANT_ALPHA'], [0, 0, 0, 0.5]]);
+  assert.deepEqual(uniform('size', frame), [1440, 680]);
+});
+
+test('the GPU glow halves its layers and adds the same weights as the 2D glow', () => {
+  const {gl, page, listeners} = startGL();
+  const storage = gl.calls.filter(call => call.fn === 'texStorage2D').map(c => c.args.slice(3));
+  // As in the 2D glow at 8 pt: level 1, then a copy, a sum and a glare at levels 2 to 4.
+  assert.equal(storage.length, 1 + 3 * 3);
+  assert.deepEqual([...new Set(storage.map(size => size.join('x')))],
+                   ['720x340', '360x170', '180x85', '90x43']);
+  const [frame] = glFrames(gl);
+  const sums = frame.filter(call => call.fn === 'drawArrays');
+  const gains = sums.map(call => {
+    const before = frame.slice(0, frame.indexOf(call));
+    return before.filter(c => c.args[0] && c.args[0].name === 'gain').at(-1).args.slice(1);
+  });
+  // Three shrinks of the frame, two of the glare, three sums and the final add.
+  assert.equal(sums.length, 3 + 2 + 3 + 1);
+  assert.ok(gains.slice(0, 5).every(gain => gain.join() === '1,0,0'));
+  const added = gains.slice(5, 8);
+  const total = index => added.reduce((sum, gain) => sum + gain[index], 0);
+  assert.ok(Math.abs(total(0) - 1.76) < 1e-9);
+  assert.ok(Math.abs(total(1) - 1.2) < 1e-9);
+  assert.equal(total(2), 2);
+  assert.deepEqual(gains.at(-1), [1, 0, 0]);
+
+  // A new size frees every layer and makes them again for the new canvas.
+  const made = gl.calls.filter(call => call.fn === 'texStorage2D').length;
+  page.innerWidth = 360;
+  listeners.resize();
+  const freed = gl.calls.filter(call => call.fn === 'deleteTexture').map(call => call.args[0]);
+  assert.equal(freed.length, made);
+  assert.equal(gl.calls.filter(call => call.fn === 'deleteFramebuffer').length, made);
+  const remade = gl.calls.filter(call => call.fn === 'texStorage2D').slice(made);
+  assert.deepEqual(remade[0].args.slice(3), [360, 340]);
+});
+
+test('the GPU without glow draws two passes and makes no layers', () => {
+  const {gl, page} = startGL({matrixSettings: {glow: 0}});
+  page.advanceMatrix();
+  assert.equal(gl.calls.filter(call => call.fn === 'texStorage2D').length, 0);
+  const frame = glFrames(gl).at(-1);
+  assert.deepEqual(frame.filter(call => /^draw/.test(call.fn)).map(call => call.fn),
+                   ['drawArraysInstanced', 'drawArraysInstanced']);
+  assert.ok(!frame.some(call => call.fn === 'blitFramebuffer'));
+});
+
+test('a lost GPU context is kept for restoring, then rebuilt and drawn again', () => {
+  const {gl, main, page} = startGL();
+  let prevented = false;
+  main.listeners.webglcontextlost({preventDefault: () => { prevented = true; }});
+  assert.ok(prevented);
+  const before = glFrames(gl).length;
+  main.listeners.webglcontextrestored();
+  assert.equal(glFrames(gl).length, before + 1);
+  page.advanceMatrix();
+  assert.equal(glFrames(gl).length, before + 2);
+  assert.equal(gl.calls.filter(call => call.fn === 'generateMipmap').length, 2);
 });

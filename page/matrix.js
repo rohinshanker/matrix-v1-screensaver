@@ -12,6 +12,7 @@ const MatrixV1 = (() => {
   const FONT_SCALE = 1.08;
   const MAX_SCALE = 2;
   const TICKS_PER_SECOND = 10;
+  const FLIP_RATE = 0.04;  // character changes per cell per tick
 
   const range = (from, to) =>
     Array.from({length: to - from + 1}, (_, i) => String.fromCodePoint(from + i)).join('');
@@ -62,7 +63,8 @@ const MatrixV1 = (() => {
 
   /**
    * The weighted character bag. Cells hold an index into `bag`; a column's
-   * second drop reads it back to front, as the generator does.
+   * second drop reads it back to front, as the generator does. `unique` lists
+   * each character once, in atlas order, and `tiles` maps `bag` onto it.
    */
   function buildBag(ids = DEFAULTS.scripts) {
     const bag = [];
@@ -72,7 +74,9 @@ const MatrixV1 = (() => {
       const repeats = Math.max(1, Math.round(60 * script.weight / chars.length));
       for (let r = 0; r < repeats; r++) bag.push(...chars);
     }
-    return {bag, unique: [...new Set(bag)]};
+    const unique = [...new Set(bag)];
+    const tile = new Map(unique.map((char, id) => [char, id]));
+    return {bag, unique, tiles: Uint16Array.from(bag, char => tile.get(char))};
   }
 
   /**
@@ -113,7 +117,6 @@ const MatrixV1 = (() => {
   class Rain {
     constructor({cols, rows, random, bagSize}) {
       Object.assign(this, {cols, rows, random, bagSize});
-      this.flipRate = 0.04;  // character changes per cell per tick
       this.dropLength = Math.max(6, Math.round(interp(rows, [6, 12, 25], [15, 25, 35])));
       this.cycle = Math.max(2 * this.dropLength,
                             Math.round(interp(rows, [6, 12, 25], [60, 150, 250])));
@@ -165,7 +168,7 @@ const MatrixV1 = (() => {
           column.rest = cycle - gap;
         }
       }
-      this.flipDebt += this.glyph.length * this.flipRate;
+      this.flipDebt += this.glyph.length * FLIP_RATE;
       for (; this.flipDebt >= 1; this.flipDebt--) {
         const cell = randInt(random, 0, this.glyph.length - 1);
         this.glyph[cell] = randInt(random, 0, this.bagSize - 1);
@@ -176,17 +179,17 @@ const MatrixV1 = (() => {
     paint(frame) {
       const {cols, rows, dropLength, distance, second} = this;
       distance.fill(0xFFFF);
-      this.columns.forEach((column, c) => {
+      for (let c = 0; c < cols; c++) {
         // Drops are kept oldest first, so a newer drop's trail overwrites the
         // older one above its tip: the tip that passed last owns the cell.
-        for (const drop of column.drops) {
+        for (const drop of this.columns[c].drops) {
           const bottom = Math.min(rows - 1, drop.head);
           for (let r = Math.max(0, drop.head - dropLength + 1); r <= bottom; r++) {
             distance[r * cols + c] = drop.head - r;
             second[r * cols + c] = drop.second;
           }
         }
-      });
+      }
       for (let i = 0; i < distance.length; i++) {
         const lit = distance[i] !== 0xFFFF;
         frame.lum[i] = lit ? this.rampLum[distance[i]] : 0;
@@ -202,11 +205,10 @@ const MatrixV1 = (() => {
       this.pad = Math.ceil(cellH * scale * 0.18);
       this.tileW = Math.ceil(cellW * scale) + 2 * this.pad;
       this.tileH = Math.ceil(cellH * scale) + 2 * this.pad;
-      const perRow = Math.max(1, Math.floor(2048 / this.tileW));
+      const perRow = this.perRow = Math.max(1, Math.floor(2048 / this.tileW));
       this.canvas = doc.createElement('canvas');
       this.canvas.width = perRow * this.tileW;
       this.canvas.height = Math.ceil(chars.length / perRow) * this.tileH;
-      this.index = new Map();
       this.xs = new Uint16Array(chars.length);
       this.ys = new Uint16Array(chars.length);
 
@@ -225,9 +227,16 @@ const MatrixV1 = (() => {
         pen.scale((mirror ? -1 : 1) * Math.min(1, widest / pen.measureText(char).width), 1);
         pen.fillText(char, 0, 0);
         pen.restore();
-        this.index.set(char, id);
       });
     }
+  }
+
+  /** Replaces the layer `to` with `from`, scaled to fit. */
+  function copyInto(to, from) {
+    to.ctx.globalCompositeOperation = 'copy';
+    to.ctx.globalAlpha = 1;
+    const {width, height} = to.canvas;
+    to.ctx.drawImage(from, 0, 0, from.width, from.height, 0, 0, width, height);
   }
 
   /** Adds `source` into `ctx` at `gain` times its brightness. */
@@ -239,10 +248,11 @@ const MatrixV1 = (() => {
   }
 
   /**
-   * Draws a frame straight onto the visible canvas. Tiles are white, so the
-   * frame is drawn in grey, multiplied by the colour, then given its white
-   * tips. Glow is a chain of half-size copies added back, which needs no
-   * canvas filter and keeps the only full-size buffer the canvas itself.
+   * The fallback without WebGL2: one canvas image per lit cell, drawn
+   * straight onto the visible canvas. Tiles are white, so the frame is drawn
+   * in grey, multiplied by the colour, then given its white tips. Glow is a
+   * chain of half-size copies added back, which needs no canvas filter and
+   * keeps the only full-size buffer the canvas itself.
    */
   class Renderer {
     constructor(canvas, doc) {
@@ -265,7 +275,7 @@ const MatrixV1 = (() => {
       this.atlas = new Atlas({
         doc: this.doc, chars: bag.unique, cellW, cellH, scale, mirror: settings.mirror,
       });
-      this.tileOf = Uint16Array.from(bag.bag, char => this.atlas.index.get(char));
+      this.tileOf = bag.tiles;
       this.dx = Int32Array.from({length: cols}, (_, c) =>
         Math.round((c + 0.5) * cellW * scale - this.atlas.tileW / 2));
       this.dy = Int32Array.from({length: rows}, (_, r) =>
@@ -279,8 +289,9 @@ const MatrixV1 = (() => {
       if (!this.glowing) return;
       for (let k = 1; k <= this.glow.levels; k++) {
         this.mips[k] = this.layer(k);
-        if (k >= 2) this.sums[k] = this.layer(k);
-        if (k >= 2) this.glares[k] = this.layer(k);
+        if (k < 2) continue;
+        this.sums[k] = this.layer(k);
+        this.glares[k] = this.layer(k);
       }
     }
 
@@ -331,15 +342,9 @@ const MatrixV1 = (() => {
       if (!glowing) return;
 
       const {levels, clear, bloom, glare} = this.glow;
-      const copy = (to, from) => {
-        to.ctx.globalCompositeOperation = 'copy';
-        to.ctx.globalAlpha = 1;
-        const {width, height} = to.canvas;
-        to.ctx.drawImage(from, 0, 0, from.width, from.height, 0, 0, width, height);
-      };
       for (let k = 1; k <= levels; k++) {
-        copy(this.mips[k], k === 1 ? this.canvas : this.mips[k - 1].canvas);
-        if (k >= 3) copy(this.glares[k], this.glares[k - 1].canvas);
+        copyInto(this.mips[k], k === 1 ? this.canvas : this.mips[k - 1].canvas);
+        if (k >= 3) copyInto(this.glares[k], this.glares[k - 1].canvas);
       }
       // Walk back up, adding each level's share to the enlarged level below it.
       for (let k = levels; k >= 2; k--) {
@@ -364,16 +369,314 @@ const MatrixV1 = (() => {
     }
   }
 
+  // Every lit cell is one instanced quad of its atlas tile. `cell` is the
+  // cell's brightness, white level and tile (low byte, high byte); `at` is
+  // the tile's top-left corner in device pixels. Pass 0 draws the coloured
+  // frame, 1 the white tips, 2 the full-white tips at a quarter size.
+  const CELL_VERTEX = `#version 300 es
+in uvec4 cell;
+in vec2 at;
+uniform vec2 tile, target;
+uniform float shrink;
+uniform int perRow, pass;
+out vec2 texel;
+flat out float level;
+void main() {
+  float value = float(pass == 0 ? cell.x : cell.y);
+  vec2 corner = vec2(gl_VertexID & 1, gl_VertexID >> 1);
+  int id = int(cell.z) | int(cell.w) << 8;
+  texel = (vec2(id % perRow, id / perRow) + corner) * tile;
+  level = value / 255.0;
+  vec2 px = (at + corner * tile) / shrink / target;
+  bool hidden = pass == 2 ? value < 252.5 : value == 0.0;
+  gl_Position = hidden ? vec4(2.0, 2.0, 0.0, 1.0)
+                      : vec4(2.0 * px.x - 1.0, 1.0 - 2.0 * px.y, 0.0, 1.0);
+}`;
+  const CELL_FRAGMENT = `#version 300 es
+precision highp float;
+precision highp int;
+uniform sampler2D atlas;
+uniform vec3 colour;
+uniform int pass;
+in vec2 texel;
+flat in float level;
+out vec4 color;
+void main() {
+  float a = pass == 2 ? textureLod(atlas, texel / vec2(textureSize(atlas, 0)), 2.0).a
+                      : texelFetch(atlas, ivec2(texel), 0).a * level;
+  color = pass == 0 ? vec4(colour * a, a) : vec4(a);
+}`;
+  // A full-target triangle adding up to three textures at their gains.
+  const SUM_VERTEX = `#version 300 es
+void main() {
+  vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+  gl_Position = vec4(2.0 * p - 1.0, 0.0, 1.0);
+}`;
+  const SUM_FRAGMENT = `#version 300 es
+precision highp float;
+uniform sampler2D a, b, c;
+uniform vec3 gain;
+uniform vec2 size;
+out vec4 color;
+void main() {
+  vec2 uv = gl_FragCoord.xy / size;
+  color = gain.x * texture(a, uv);
+  if (gain.y > 0.0) color += gain.y * texture(b, uv);
+  if (gain.z > 0.0) color += gain.z * texture(c, uv);
+}`;
+  const GL_OPTIONS = {
+    alpha: false, antialias: false, depth: false, stencil: false,
+    preserveDrawingBuffer: false, powerPreference: 'low-power',
+  };
+
+  /**
+   * The same frame as `Renderer`, drawn by the GPU: the CPU only packs one
+   * 4-byte record per cell. The sharp frame goes straight to the canvas and
+   * is shrunk from there into the glow chain.
+   */
+  class GLRenderer {
+    /**
+     * A renderer for `canvas`, or null without a working WebGL2. A canvas
+     * whose shaders failed is replaced by a fresh one for the 2D renderer.
+     */
+    static create(canvas, doc) {
+      const gl = canvas.getContext('webgl2', GL_OPTIONS);
+      if (!gl) return null;
+      try {
+        return new GLRenderer(canvas, doc, gl);
+      } catch {
+        canvas.replaceWith(canvas.cloneNode(false));
+        return null;
+      }
+    }
+
+    constructor(canvas, doc, gl) {
+      Object.assign(this, {canvas, doc, gl});
+      // Ask for the context back after a loss; `start` rebuilds on its return.
+      canvas.addEventListener('webglcontextlost', event => event.preventDefault());
+      this.setup();
+    }
+
+    /** Creates the programs and buffers, again after a lost context returns. */
+    setup() {
+      const gl = this.gl;
+      const program = (vertex, fragment) => {
+        const p = gl.createProgram();
+        for (const [type, source] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+          const shader = gl.createShader(type);
+          gl.shaderSource(shader, source);
+          gl.compileShader(shader);
+          gl.attachShader(p, shader);
+        }
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+          throw new Error(gl.getProgramInfoLog(p) + gl.getAttachedShaders(p)
+              .map(shader => gl.getShaderInfoLog(shader)).join(' '));
+        }
+        const uniforms = {};
+        for (let i = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i-- > 0;) {
+          const name = gl.getActiveUniform(p, i).name;
+          uniforms[name] = gl.getUniformLocation(p, name);
+        }
+        return {p, u: uniforms};
+      };
+      this.cells = program(CELL_VERTEX, CELL_FRAGMENT);
+      this.sum = program(SUM_VERTEX, SUM_FRAGMENT);
+      gl.useProgram(this.sum.p);
+      gl.uniform1i(this.sum.u.a, 1);
+      gl.uniform1i(this.sum.u.b, 2);
+      gl.uniform1i(this.sum.u.c, 3);
+      this.vao = gl.createVertexArray();
+      gl.bindVertexArray(this.vao);
+      this.cellBuffer = gl.createBuffer();
+      this.atBuffer = gl.createBuffer();
+      const cellAttr = gl.getAttribLocation(this.cells.p, 'cell');
+      const atAttr = gl.getAttribLocation(this.cells.p, 'at');
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.cellBuffer);
+      gl.enableVertexAttribArray(cellAttr);
+      gl.vertexAttribIPointer(cellAttr, 4, gl.UNSIGNED_BYTE, 0, 0);
+      gl.vertexAttribDivisor(cellAttr, 1);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.atBuffer);
+      gl.enableVertexAttribArray(atAttr);
+      gl.vertexAttribPointer(atAttr, 2, gl.SHORT, false, 0, 0);
+      gl.vertexAttribDivisor(atAttr, 1);
+      this.atlasTexture = gl.createTexture();
+      this.layers = [];
+    }
+
+    texture(width, height) {
+      const gl = this.gl;
+      const texture = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, texture);
+      gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, width, height);
+      for (const [key, value] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR],
+                                  [gl.TEXTURE_MAG_FILTER, gl.LINEAR],
+                                  [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE],
+                                  [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
+        gl.texParameteri(gl.TEXTURE_2D, key, value);
+      }
+      const fbo = gl.createFramebuffer();
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, texture, 0);
+      const layer = {texture, fbo, width, height};
+      this.layers.push(layer);
+      return layer;
+    }
+
+    layer(level) {
+      return this.texture(Math.ceil(this.W / 2 ** level), Math.ceil(this.H / 2 ** level));
+    }
+
+    resize({width, height, scale, cols, rows, cellW, cellH, settings, bag}) {
+      const gl = this.gl;
+      Object.assign(this, {cols, rows});
+      this.W = this.canvas.width = Math.round(width * scale);
+      this.H = this.canvas.height = Math.round(height * scale);
+      const atlas = new Atlas({
+        doc: this.doc, chars: bag.unique, cellW, cellH, scale, mirror: settings.mirror,
+      });
+      this.tileOf = bag.tiles;
+      gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas.canvas);
+      gl.generateMipmap(gl.TEXTURE_2D);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      const at = new Int16Array(2 * cols * rows);
+      for (let r = 0, i = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++, i += 2) {
+          at[i] = Math.round((c + 0.5) * cellW * scale - atlas.tileW / 2);
+          at[i + 1] = Math.round((r + 0.5) * cellH * scale - atlas.tileH / 2);
+        }
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.atBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, at, gl.STATIC_DRAW);
+      this.packed = new Uint8Array(4 * cols * rows);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.cellBuffer);
+      gl.bufferData(gl.ARRAY_BUFFER, this.packed.byteLength, gl.DYNAMIC_DRAW);
+
+      const [r, g, b] = [1, 3, 5].map(i => parseInt(settings.colour.slice(i, i + 2), 16) / 255);
+      gl.useProgram(this.cells.p);
+      gl.uniform3f(this.cells.u.colour, r, g, b);
+      gl.uniform2f(this.cells.u.tile, atlas.tileW, atlas.tileH);
+      gl.uniform1i(this.cells.u.perRow, atlas.perRow);
+      gl.uniform1i(this.cells.u.atlas, 0);
+
+      for (const layer of this.layers) {
+        gl.deleteTexture(layer.texture);
+        gl.deleteFramebuffer(layer.fbo);
+      }
+      this.layers = [];
+      this.glow = glowLevels(cellH * scale, settings.glow);
+      this.glowing = settings.glow > 0;
+      this.mips = [];
+      this.sums = [];
+      this.glares = [];
+      if (!this.glowing) return;
+      for (let k = 1; k <= this.glow.levels; k++) {
+        this.mips[k] = this.layer(k);
+        if (k < 2) continue;
+        this.sums[k] = this.layer(k);
+        this.glares[k] = this.layer(k);
+      }
+    }
+
+    /** Draws the cells of `pass` into the bound target of `width` by `height`. */
+    drawCells(pass, width, height, shrink) {
+      const {gl, cells} = this;
+      gl.uniform1i(cells.u.pass, pass);
+      gl.uniform2f(cells.u.target, width, height);
+      gl.uniform1f(cells.u.shrink, shrink);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, this.cols * this.rows);
+    }
+
+    /** Writes `gain` times the layers `a`, `b` and `c` into `to` (null: the canvas). */
+    addLayers(to, gain, a, b = a, c = a) {
+      const {gl, sum} = this;
+      const [width, height] = to ? [to.width, to.height] : [this.W, this.H];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, to ? to.fbo : null);
+      gl.viewport(0, 0, width, height);
+      [a, b, c].forEach((layer, i) => {
+        gl.activeTexture(gl.TEXTURE1 + i);
+        gl.bindTexture(gl.TEXTURE_2D, layer.texture);
+      });
+      gl.uniform3f(sum.u.gain, ...gain);
+      gl.uniform2f(sum.u.size, width, height);
+      gl.drawArrays(gl.TRIANGLES, 0, 3);
+    }
+
+    draw({lum, white, index}) {
+      const {gl, W, H, packed, tileOf, glowing} = this;
+      for (let i = 0, j = 0; i < lum.length; i++, j += 4) {
+        const tile = tileOf[index[i]];
+        packed[j] = lum[i] < 0.01 ? 0 : Math.max(1, Math.round(lum[i] * 255));
+        packed[j + 1] = white[i] < 0.01 ? 0 : Math.max(1, Math.round(white[i] * 255));
+        packed[j + 2] = tile & 255;
+        packed[j + 3] = tile >> 8;
+      }
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.cellBuffer);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, packed);
+      gl.bindVertexArray(this.vao);
+      gl.useProgram(this.cells.p);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
+
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+      gl.viewport(0, 0, W, H);
+      gl.disable(gl.BLEND);
+      gl.clearColor(0, 0, 0, 1);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      this.drawCells(0, W, H, 1);
+      gl.blendFunc(gl.ONE, gl.ONE);
+      this.drawCells(1, W, H, 1);
+      if (!glowing) return;
+
+      const {levels, clear, bloom, glare} = this.glow;
+      const tips = this.glares[2];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, tips.fbo);
+      gl.viewport(0, 0, tips.width, tips.height);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      this.drawCells(2, tips.width, tips.height, 4);
+
+      gl.disable(gl.BLEND);
+      const half = this.mips[1];
+      gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+      gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, half.fbo);
+      gl.blitFramebuffer(0, 0, W, H, 0, 0, half.width, half.height, gl.COLOR_BUFFER_BIT,
+                         gl.LINEAR);
+      gl.useProgram(this.sum.p);
+      for (let k = 2; k <= levels; k++) {
+        this.addLayers(this.mips[k], [1, 0, 0], this.mips[k - 1]);
+        if (k >= 3) this.addLayers(this.glares[k], [1, 0, 0], this.glares[k - 1]);
+      }
+      for (let k = levels; k >= 2; k--) {
+        const up = k < levels ? this.sums[k + 1] : this.mips[k];
+        this.addLayers(this.sums[k], [bloom[k], glare[k], k < levels ? 1 : 0],
+                       this.mips[k], this.glares[k], up);
+      }
+      // Keep `clear` of the sharp frame and add the glow on top.
+      gl.enable(gl.BLEND);
+      gl.blendColor(0, 0, 0, clear);
+      gl.blendFunc(gl.ONE, gl.CONSTANT_ALPHA);
+      this.addLayers(null, [1, 0, 0], this.sums[2]);
+    }
+  }
+
   /**
    * Runs the rain in `page` (a window). The native host sets
    * `page.matrixNative` and calls `page.advanceMatrix()` once per tick,
    * because WebKit throttles timers in the saver's window. A plain browser
-   * gets its own timer. `page.matrixGrid` reports the layout as {cols, rows}.
+   * gets its own timer. `page.matrixGrid` reports the layout as {cols, rows}
+   * and `page.matrixRenderer` names the renderer, 'webgl2' or '2d'.
    */
   function start(page) {
     const settings = readSettings(page.matrixSettings);
     const bag = buildBag(settings.scripts);
-    const renderer = new Renderer(page.document.getElementById('matrix'), page.document);
+    const canvas = () => page.document.getElementById('matrix');
+    const gpu = GLRenderer.create(canvas(), page.document);
+    const renderer = gpu || new Renderer(canvas(), page.document);
+    page.matrixRenderer = gpu ? 'webgl2' : '2d';
     const scaleNow = () => Math.min(page.devicePixelRatio || 1, MAX_SCALE);
     let rain = null;
     let frame = null;
@@ -414,6 +717,15 @@ const MatrixV1 = (() => {
     }
 
     page.addEventListener('resize', resize);
+    // The GPU canvas reads back only in the task that drew it, so a check
+    // draws the current frame again, without a tick, before reading it.
+    page.matrixRedraw = () => rain && renderer.draw(frame);
+    if (gpu) {
+      canvas().addEventListener('webglcontextrestored', () => {
+        gpu.setup();
+        resize();
+      });
+    }
     resize();
     if (page.matrixNative) {
       page.advanceMatrix = advance;

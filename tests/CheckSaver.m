@@ -5,6 +5,9 @@
 //   check <bundle> thumbnail <png>         draw the picture for thumbnail.tiff
 //   check <bundle> hold <seconds> <size> <glow> <speed>
 //                                          run a three-display Mac's copies for measure.py
+//   check <bundle> render <png> <size> <glow> <width> <height> <ticks>
+//                                          save one seeded frame to compare renderers
+#import <OSLog/OSLog.h>
 #import <ScreenSaver/ScreenSaver.h>
 #import <WebKit/WebKit.h>
 #import <objc/runtime.h>
@@ -46,6 +49,25 @@ static id Evaluate(WKWebView *web, NSString *expression) {
   }];
   WaitFor(^BOOL { return done; }, 6, @"JavaScript timed out");
   return value;
+}
+
+/// Waits for `view` to log that its page started with `renderer`. Reads only
+/// this process's own log, which needs no permission.
+static void CheckRendererLogged(NSView *view, NSString *renderer) {
+  NSString *line = [NSString stringWithFormat:@"%p renderer=%@", view, renderer];
+  WaitFor(^BOOL {
+    NSError *error = nil;
+    OSLogStore *store = [OSLogStore storeWithScope:OSLogStoreCurrentProcessIdentifier
+                                             error:&error];
+    Check(store != nil, error.description);
+    NSPredicate *ours = [NSPredicate predicateWithFormat:@"subsystem == %@",
+                                                         @"local.matrix-v1.screensaver"];
+    for (OSLogEntry *entry in [store entriesEnumeratorWithOptions:0 position:nil
+                                                        predicate:ours error:&error]) {
+      if ([entry.composedMessage isEqual:line]) return YES;
+    }
+    return NO;
+  }, 6, [@"Expected the log line " stringByAppendingString:line]);
 }
 
 static void SaveEvidence(NSData *png, NSString *name) {
@@ -198,7 +220,10 @@ static void CloseWindows(void) {
   [openWindows removeAllObjects];
 }
 
-/// The palette name nearest to the bright pixels of a page's canvas.
+/// The palette name nearest to the bright pixels of a page's canvas. A WebGL
+/// canvas is read with readPixels in the task that redrew it; copying it into
+/// a 2D canvas instead keeps a buffer alive and skews `make measure`. A page
+/// from before `matrixRedraw` has only the 2D canvas, which keeps its pixels.
 static NSString *DrawnColour(WKWebView *web) {
   NSMutableArray<NSString *> *palette = [NSMutableArray array];
   for (NSString *name in [saverClass matrixColourNames]) {
@@ -206,8 +231,11 @@ static NSString *DrawnColour(WKWebView *web) {
                                                   [saverClass matrixHexForColour:name]]];
   }
   NSString *script = [NSString stringWithFormat:
-      @"(() => { const data = matrix.getContext('2d').getImageData(0, 0, matrix.width,"
-       "    Math.min(matrix.height, 600)).data;"
+      @"(() => { const gl = matrix.getContext('webgl2'); window.matrixRedraw?.();"
+       "  const w = matrix.width; const h = Math.min(matrix.height, 600); let data;"
+       "  if (gl) { data = new Uint8Array(4 * w * h);"
+       "    gl.readPixels(0, matrix.height - h, w, h, gl.RGBA, gl.UNSIGNED_BYTE, data); }"
+       "  else data = matrix.getContext('2d').getImageData(0, 0, w, h).data;"
        "  const sum = [0, 0, 0]; let lit = 0;"
        "  for (let i = 0; i < data.length; i += 4) {"
        "    if (Math.max(data[i], data[i + 1], data[i + 2]) < 60) continue;"
@@ -224,8 +252,9 @@ static NSString *DrawnColour(WKWebView *web) {
   return Evaluate(web, script);
 }
 
-/// Waits for the bundled page to draw rain in `colour` at the window's scale.
-static void CheckPage(WKWebView *web, NSString *colour) {
+/// Waits for the bundled page to draw rain in `colour` at the window's scale,
+/// with either renderer: `hold` measures builds from before WebGL2 too.
+static void CheckRain(WKWebView *web, NSString *colour) {
   WaitFor(^BOOL { return web.URL.isFileURL && !web.loading; }, 8, @"Local page did not load");
   Check(!web.configuration.websiteDataStore.persistent, @"Web data must be ephemeral");
   Check([Evaluate(web, @"document.title") isEqual:@"Matrix v1"], @"Wrong document");
@@ -237,6 +266,14 @@ static void CheckPage(WKWebView *web, NSString *colour) {
   }, 6, [@"Expected a correctly scaled canvas raining in " stringByAppendingString:colour]);
 }
 
+/// CheckRain, drawn with WebGL2.
+static void CheckPage(WKWebView *web, NSString *colour) {
+  WaitFor(^BOOL { return web.URL.isFileURL && !web.loading; }, 8, @"Local page did not load");
+  WaitFor(^BOOL { return [Evaluate(web, @"window.matrixRenderer === 'webgl2'") boolValue]; }, 6,
+          @"The page must draw with WebGL2");
+  CheckRain(web, colour);
+}
+
 static NSDictionary *PageSettings(WKWebView *web) {
   WaitFor(^BOOL { return web.URL.isFileURL && !web.loading; }, 8, @"Local page did not load");
   return Evaluate(web, @"window.matrixSettings");
@@ -244,7 +281,7 @@ static NSDictionary *PageSettings(WKWebView *web) {
 
 /// The canvas as a PNG, at its own pixel size.
 static NSData *CanvasImage(WKWebView *web) {
-  NSString *data = Evaluate(web, @"matrix.toDataURL().split(',')[1]");
+  NSString *data = Evaluate(web, @"matrixRedraw(), matrix.toDataURL().split(',')[1]");
   return [[NSData alloc] initWithBase64EncodedString:data options:0];
 }
 
@@ -468,9 +505,9 @@ static void CheckMode(Class probe, BOOL preview) {
   WaitFor(^BOOL { return [Evaluate(web, @"innerWidth===720 && innerHeight===400") boolValue]; },
           4, @"Page did not resize");
   CheckPage(web, @"green");
-  NSString *before = Evaluate(web, @"matrix.toDataURL()");
-  WaitFor(^BOOL { return ![before isEqual:Evaluate(web, @"matrix.toDataURL()")]; }, 5,
-          @"Rain froze");
+  NSString *const frame = @"matrixRedraw(), matrix.toDataURL()";
+  NSString *before = Evaluate(web, frame);
+  WaitFor(^BOOL { return ![before isEqual:Evaluate(web, frame)]; }, 5, @"Rain froze");
   // 8-point glyphs in 720 by 400. A preview shows the full-screen look in
   // miniature instead: the glyphs shrink with the frame.
   NSString *grid = preview
@@ -484,6 +521,16 @@ static void CheckMode(Class probe, BOOL preview) {
     Check(view.isAnimating && Web(view) == web, @"Unlock removed the preview");
   } else {
     SaveEvidence(CanvasImage(web), @"canvas.png");
+    // A lost GPU context comes back, and the rain goes on.
+    Evaluate(web, @"window.lose = matrix.getContext('webgl2').getExtension('WEBGL_lose_context');"
+                   "lose.loseContext(); setTimeout(() => lose.restoreContext(), 200); void 0");
+    WaitFor(^BOOL {
+      return ![Evaluate(web, @"matrix.getContext('webgl2').isContextLost()") boolValue];
+    }, 4, @"The GPU context did not come back");
+    CheckPage(web, @"green");
+    NSString *restored = Evaluate(web, frame);
+    WaitFor(^BOOL { return ![restored isEqual:Evaluate(web, frame)]; }, 5,
+            @"Rain froze after the GPU context came back");
     // WebKit reports a lost renderer to the delegate, which must load the page again.
     Evaluate(web, @"window.beforeReload = true; void 0");
     [web.navigationDelegate webViewWebContentProcessDidTerminate:web];
@@ -492,6 +539,24 @@ static void CheckMode(Class probe, BOOL preview) {
                                             "typeof advanceMatrix === 'function'") boolValue];
     }, 8, @"The page was not loaded again after its process ended");
     CheckPage(web, @"green");
+    CheckRendererLogged(view, @"webgl2");
+    // Where WebGL2 is missing the 2D canvas draws, and the log says so.
+    [web.configuration.userContentController addUserScript:[[WKUserScript alloc]
+        initWithSource:@"const getContext = HTMLCanvasElement.prototype.getContext;"
+                        "HTMLCanvasElement.prototype.getContext = function (kind, ...rest) {"
+                        "  return kind === 'webgl2' ? null"
+                        "                           : getContext.call(this, kind, ...rest); };"
+         injectionTime:WKUserScriptInjectionTimeAtDocumentStart
+      forMainFrameOnly:YES]];
+    [web reload];
+    WaitFor(^BOOL {
+      return !web.loading && [Evaluate(web, @"window.matrixRenderer === '2d'") boolValue];
+    }, 8, @"The page did not fall back to the 2D canvas");
+    CheckRain(web, @"green");
+    NSString *flat = Evaluate(web, frame);
+    WaitFor(^BOOL { return ![flat isEqual:Evaluate(web, frame)]; }, 5,
+            @"The 2D fallback froze");
+    CheckRendererLogged(view, @"2d");
     CheckUnrelatedStops(view);
     SimulateUnlock(view);
     Check(!view.isAnimating && !view.subviews.count && !view.matrixColour,
@@ -1308,7 +1373,7 @@ static void Hold(Class probe, NSArray<NSString *> *arguments) {
     for (MatrixV1View *copy in copies) Start(copy);
     for (MatrixV1View *copy in copies) {
       if (!Web(copy)) continue;
-      CheckPage(Web(copy), copy.matrixColour);
+      CheckRain(Web(copy), copy.matrixColour);
       Evaluate(Web(copy), @"window.ticks = 0; const tick = window.advanceMatrix;"
                            "window.advanceMatrix = () => { tick(); ticks++; }; void 0");
     }
@@ -1334,6 +1399,52 @@ static void Hold(Class probe, NSArray<NSString *> *arguments) {
     [rates addObject:[NSString stringWithFormat:@"%.2f", rate]];
   }
   printf("frames_per_second %s\n", [rates componentsJoinedByString:@" "].UTF8String);
+  fflush(stdout);
+  CloseWindows();
+}
+
+// One seeded frame for comparing renderers: every build draws the same rain at
+// the same tick. Saves the canvas and prints the page's time per tick.
+static void Render(Class probe, NSArray<NSString *> *arguments) {
+  Check(arguments.count == 6, @"render needs <png> <size> <glow> <width> <height> <ticks>");
+  Store(@{
+    MatrixV1GlyphSizeKey: @(arguments[1].integerValue),
+    MatrixV1GlowKey: @(arguments[2].integerValue),
+    MatrixV1SpeedKey: @100,
+    MatrixV1ColoursKey: @[@"green"],
+  });
+  MatrixV1View *view = MakeCopy(probe, NSMakeSize(arguments[3].doubleValue,
+                                                  arguments[4].doubleValue), NO, @1);
+  Start(view);
+  WKWebView *web = Web(view);
+  WaitFor(^BOOL {
+    return web.URL.isFileURL && !web.loading &&
+           [Evaluate(web, @"typeof advanceMatrix === 'function'") boolValue];
+  }, 8, @"Page did not start");
+  NSString *script = [NSString stringWithFormat:
+      @"(() => { let seed = 8; Math.random = () => {"
+       "  seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);"
+       "  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;"
+       "  return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };"
+       "  dispatchEvent(new Event('resize'));"
+       "  const began = performance.now();"
+       "  for (let i = 0; i < %ld; i++) advanceMatrix();"
+       "  const ms = (performance.now() - began) / %ld;"
+       "  return JSON.stringify({ms, dpr: devicePixelRatio, w: matrix.width, h: matrix.height,"
+       "    renderer: window.matrixRenderer || '2d', url: matrix.toDataURL()}); })()",
+      (long)arguments[5].integerValue, (long)MAX(1, arguments[5].integerValue)];
+  NSDictionary *result = [NSJSONSerialization
+      JSONObjectWithData:[Evaluate(web, script) dataUsingEncoding:NSUTF8StringEncoding]
+                 options:0 error:NULL];
+  NSString *url = result[@"url"];
+  NSData *png = [[NSData alloc] initWithBase64EncodedString:
+      [url substringFromIndex:[url rangeOfString:@","].location + 1] options:0];
+  Check([png writeToFile:arguments[0] atomically:YES], @"Could not save the render");
+  NSString *line =
+      [NSString stringWithFormat:@"render ms_per_tick=%.3f scale=%@ canvas=%@x%@ %@",
+                                 [result[@"ms"] doubleValue], result[@"dpr"], result[@"w"],
+                                 result[@"h"], result[@"renderer"]];
+  printf("%s\n", line.UTF8String);
   fflush(stdout);
   CloseWindows();
 }
@@ -1367,6 +1478,8 @@ int main(int argc, const char *argv[]) {
       Thumbnail(probe, arguments);
     } else if ([mode isEqual:@"hold"]) {
       Hold(probe, arguments);
+    } else if ([mode isEqual:@"render"]) {
+      Render(probe, arguments);
     } else {
       Check([mode isEqual:@"check"], [@"Unknown mode " stringByAppendingString:mode]);
       CheckHiddenCopies(probe);

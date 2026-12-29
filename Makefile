@@ -31,7 +31,8 @@ verify:
 # The offscreen host that loads the built bundle.
 check:
 	mkdir -p build
-	xcrun clang $(FLAGS) -arch arm64 -arch x86_64 -Isrc tests/CheckSaver.m $(FRAMEWORKS) -o $(CHECK)
+	xcrun clang $(FLAGS) -arch arm64 -arch x86_64 -Isrc tests/CheckSaver.m $(FRAMEWORKS) \
+		-framework OSLog -o $(CHECK)
 
 test: build check
 	node --test tests/matrix.test.js tests/preview.test.js
