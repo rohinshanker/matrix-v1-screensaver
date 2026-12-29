@@ -57,10 +57,10 @@ displays" for what the real host did.
 - Never post a distributed notification. A posted `com.apple.screensaver.*` or
   unlock name reaches every saver on the Mac. The host calls the view's handler
   directly instead.
-- The test subclass replaces three things the view reads from its
-  surroundings: the age of the last input, the settings store (kept in memory)
-  and the display key. The real saver's settings are never read or written,
-  and a run leaves nothing in `~/Library/Preferences`.
+- The test subclass replaces four things the view reads from its
+  surroundings: the age of the last input, the settings store (kept in memory),
+  the display key and visibility. The real saver's settings are never read or
+  written, and a run leaves nothing in `~/Library/Preferences`.
 - Do not evaluate JavaScript during the cadence run. A query can wake a
   suspended page and hide a freeze.
 - Savers share one host process, so Objective-C class names must be unique to

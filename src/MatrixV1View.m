@@ -34,6 +34,15 @@ static NSNumber *Stepped(id stored, NSNumber *fallback, double low, double high,
   return @((NSInteger)fmin(high, fmax(low, round(value / step) * step)));
 }
 
+/// Known names in canonical menu order, without duplicates.
+static NSArray<NSString *> *KnownNames(id list, NSArray<NSString *> *names) {
+  NSMutableArray<NSString *> *known = [NSMutableArray array];
+  if ([list isKindOfClass:NSArray.class]) {
+    for (NSString *name in names) if ([list containsObject:name]) [known addObject:name];
+  }
+  return known;
+}
+
 /// Whether two display numbers match. Nil is a copy that is on no display.
 static BOOL SameDisplay(NSNumber *a, NSNumber *b) {
   return a == b || [a isEqual:b];
@@ -73,6 +82,21 @@ static NSColor *ColourFromHex(NSString *hex) {
     [self show:[MatrixV1View matrixSettingsFromDefaults:defaults]];
   }
   return self;
+}
+
+static NSArray<NSString *> *Chosen(NSArray<NSString *> *names,
+                                  NSDictionary<NSString *, NSButton *> *boxes) {
+  NSMutableArray<NSString *> *chosen = [NSMutableArray array];
+  for (NSString *name in names) {
+    if (boxes[name].state == NSControlStateValueOn) [chosen addObject:name];
+  }
+  return chosen;
+}
+
+static void ShowChosen(NSDictionary<NSString *, NSButton *> *boxes, NSArray<NSString *> *names) {
+  for (NSString *name in boxes) {
+    boxes[name].state = [names containsObject:name] ? NSControlStateValueOn : NSControlStateValueOff;
+  }
 }
 
 static NSTextField *Label(NSString *text) {
@@ -128,7 +152,7 @@ static NSTextField *Label(NSString *text) {
   for (NSString *name in [MatrixV1View matrixColourNames]) {
     NSButton *box = [NSButton checkboxWithTitle:[MatrixV1View matrixTitleForColour:name]
                                          target:self
-                                         action:@selector(colourToggled:)];
+                                         action:@selector(selectionToggled:)];
     box.identifier = [@"Colour-" stringByAppendingString:name];
     NSView *swatch = [[NSView alloc] init];
     swatch.wantsLayer = YES;
@@ -172,7 +196,7 @@ static NSTextField *Label(NSString *text) {
     for (NSUInteger column = 0; column < 3; column++) {
       NSUInteger index = row * 3 + column;
       NSButton *box = [NSButton checkboxWithTitle:titles[index] target:self
-                                          action:@selector(characterToggled:)];
+                                          action:@selector(selectionToggled:)];
       box.identifier = [@"Characters-" stringByAppendingString:names[index]];
       characters[names[index]] = box;
       [boxes addObject:box];
@@ -232,14 +256,8 @@ static NSTextField *Label(NSString *text) {
     _sliders[key].doubleValue = [settings[key] doubleValue];
     [self sliderMoved:_sliders[key]];
   }
-  for (NSString *name in _colours) {
-    BOOL chosen = [settings[MatrixV1ColoursKey] containsObject:name];
-    _colours[name].state = chosen ? NSControlStateValueOn : NSControlStateValueOff;
-  }
-  for (NSString *name in _characters) {
-    _characters[name].state = [settings[MatrixV1CharactersKey] containsObject:name]
-        ? NSControlStateValueOn : NSControlStateValueOff;
-  }
+  ShowChosen(_colours, settings[MatrixV1ColoursKey]);
+  ShowChosen(_characters, settings[MatrixV1CharactersKey]);
   for (NSString *key in _switches) {
     _switches[key].state = [settings[key] boolValue] ? NSControlStateValueOn
                                                      : NSControlStateValueOff;
@@ -254,29 +272,14 @@ static NSTextField *Label(NSString *text) {
   _values[slider.identifier].stringValue = [NSString stringWithFormat:@"%ld%@", (long)value, unit];
 }
 
-- (NSArray<NSString *> *)chosenColours {
-  NSMutableArray<NSString *> *chosen = [NSMutableArray array];
-  for (NSString *name in [MatrixV1View matrixColourNames]) {
-    if (_colours[name].state == NSControlStateValueOn) [chosen addObject:name];
+/// Each selection must retain at least one ticked box.
+- (void)selectionToggled:(NSButton *)box {
+  NSDictionary<NSString *, NSButton *> *boxes =
+      [_colours.allValues containsObject:box] ? _colours : _characters;
+  for (NSButton *candidate in boxes.allValues) {
+    if (candidate.state == NSControlStateValueOn) return;
   }
-  return chosen;
-}
-
-/// The rain needs a colour, so the last ticked box stays ticked.
-- (void)colourToggled:(NSButton *)box {
-  if (![self chosenColours].count) box.state = NSControlStateValueOn;
-}
-
-- (NSArray<NSString *> *)chosenCharacters {
-  NSMutableArray<NSString *> *chosen = [NSMutableArray array];
-  for (NSString *name in [MatrixV1View matrixCharacterNames]) {
-    if (_characters[name].state == NSControlStateValueOn) [chosen addObject:name];
-  }
-  return chosen;
-}
-
-- (void)characterToggled:(NSButton *)box {
-  if (![self chosenCharacters].count) box.state = NSControlStateValueOn;
+  box.state = NSControlStateValueOn;
 }
 
 - (void)restoreDefaults:(__unused id)sender {
@@ -292,8 +295,9 @@ static NSTextField *Label(NSString *text) {
   for (NSString *key in _switches) {
     [_defaults setBool:_switches[key].state == NSControlStateValueOn forKey:key];
   }
-  [_defaults setObject:[self chosenColours] forKey:MatrixV1ColoursKey];
-  [_defaults setObject:[self chosenCharacters] forKey:MatrixV1CharactersKey];
+  [_defaults setObject:Chosen([MatrixV1View matrixColourNames], _colours) forKey:MatrixV1ColoursKey];
+  [_defaults setObject:Chosen([MatrixV1View matrixCharacterNames], _characters)
+                forKey:MatrixV1CharactersKey];
   [_defaults synchronize];
   [NSNotificationCenter.defaultCenter postNotificationName:MatrixV1SettingsChanged object:nil];
   [self close];
@@ -370,18 +374,9 @@ static NSTextField *Label(NSString *text) {
     id value = stored(key);
     return @([([value isKindOfClass:NSNumber.class] ? value : fallback[key]) boolValue]);
   };
-  id list = stored(MatrixV1ColoursKey);
-  NSMutableArray<NSString *> *colours = [NSMutableArray array];
-  for (NSString *name in [self matrixColourNames]) {
-    if ([list isKindOfClass:NSArray.class] && [list containsObject:name]) [colours addObject:name];
-  }
-  id characterList = stored(MatrixV1CharactersKey);
-  NSMutableArray<NSString *> *characters = [NSMutableArray array];
-  for (NSString *name in [self matrixCharacterNames]) {
-    if ([characterList isKindOfClass:NSArray.class] && [characterList containsObject:name]) {
-      [characters addObject:name];
-    }
-  }
+  NSArray<NSString *> *colours = KnownNames(stored(MatrixV1ColoursKey), [self matrixColourNames]);
+  NSArray<NSString *> *characters =
+      KnownNames(stored(MatrixV1CharactersKey), [self matrixCharacterNames]);
   return @{
     MatrixV1CharactersKey: characters.count ? characters : fallback[MatrixV1CharactersKey],
     MatrixV1GlyphSizeKey:
