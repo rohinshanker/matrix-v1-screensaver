@@ -263,10 +263,16 @@ static NSData *PageImage(WKWebView *web) {
 
 #pragma mark - Settings
 
+static NSArray<NSString *> *CharacterNames(void) {
+  return @[@"latin", @"digits", @"katakana", @"cyrillic", @"greek", @"kanji",
+           @"hangul", @"devanagari", @"hebrew"];
+}
+
 static void CheckSettings(Class saver) {
   NSDictionary *fallback = @{
-    MatrixV1GlyphSizeKey: @34, MatrixV1GlowKey: @100, MatrixV1SpeedKey: @100,
+    MatrixV1GlyphSizeKey: @8, MatrixV1GlowKey: @100, MatrixV1SpeedKey: @100,
     MatrixV1MirrorKey: @YES, MatrixV1ColoursKey: @[@"green"], MatrixV1SameColourKey: @NO,
+    MatrixV1CharactersKey: CharacterNames(),
   };
   NSDictionary * (^read)(NSDictionary *) = ^(NSDictionary *stored) {
     Store(stored);
@@ -284,6 +290,7 @@ static void CheckSettings(Class saver) {
     MatrixV1GlyphSizeKey: @20, MatrixV1GlowKey: @65, MatrixV1SpeedKey: @250,
     MatrixV1MirrorKey: @NO, MatrixV1ColoursKey: @[@"amber", @"violet"],
     MatrixV1SameColourKey: @YES,
+    MatrixV1CharactersKey: CharacterNames(),
   };
   Check([stored isEqual:expected], @"Stored settings were not snapped, filtered and ordered");
   Check(stored[MatrixV1MirrorKey] == (id)kCFBooleanFalse &&
@@ -294,6 +301,8 @@ static void CheckSettings(Class saver) {
             fallback[MatrixV1SameColourKey] == (id)kCFBooleanFalse,
         @"The same-colour setting must be a boolean");
 
+  Check([read(@{MatrixV1GlyphSizeKey: @34})[MatrixV1GlyphSizeKey] isEqual:@34],
+        @"Existing saved sizes must be preserved");
   NSDictionary *low = read(@{MatrixV1GlyphSizeKey: @2, MatrixV1GlowKey: @-20,
                              MatrixV1SpeedKey: @(-INFINITY)});
   Check([low[MatrixV1GlyphSizeKey] isEqual:@8] && [low[MatrixV1GlowKey] isEqual:@0] &&
@@ -314,6 +323,13 @@ static void CheckSettings(Class saver) {
     Check([read(bad) isEqual:fallback], @"Unusable stored values must fall back");
   }
 
+  for (id bad in @[@"latin", @7, @{}, @[], @[@"unknown", @7]]) {
+    Check([read(@{MatrixV1CharactersKey: bad}) isEqual:fallback],
+          @"Bad character selections must fall back");
+  }
+  Check([read(@{MatrixV1CharactersKey: @[@"hebrew", @"latin", @"hebrew", @7, @"unknown"]})
+              [MatrixV1CharactersKey] isEqual:@[@"latin", @"hebrew"]],
+        @"Character selections must be filtered and canonically ordered");
   NSArray<NSString *> *names = [saver matrixColourNames];
   Check([names isEqual:@[@"green", @"amber", @"ice", @"crimson", @"violet"]], @"Wrong palette");
   NSRegularExpression *hex = [NSRegularExpression regularExpressionWithPattern:@"^#[0-9a-f]{6}$"
@@ -427,8 +443,8 @@ static void CheckMode(Class probe, BOOL preview) {
   CheckInputPolicy(view);
   Check(Web(view) == web, @"Repeat starts replaced the page");
   CheckPage(web, @"green");
-  NSDictionary *look = @{@"size": @34, @"glow": @100, @"speed": @100, @"mirror": @YES,
-                         @"colour": @"#00ff00", @"preview": @(preview)};
+  NSDictionary *look = @{@"size": @8, @"glow": @100, @"speed": @100, @"mirror": @YES,
+                         @"colour": @"#00ff00", @"preview": @(preview), @"scripts": CharacterNames()};
   Check([PageSettings(web) isEqual:look], @"The page did not receive the settings");
   Check([Evaluate(web, @"window.matrixNative === true && typeof advanceMatrix === 'function' && "
                        "typeof matrixSettings.mirror === 'boolean' && "
@@ -444,12 +460,12 @@ static void CheckMode(Class probe, BOOL preview) {
   NSString *before = Evaluate(web, @"matrix.toDataURL()");
   WaitFor(^BOOL { return ![before isEqual:Evaluate(web, @"matrix.toDataURL()")]; }, 5,
           @"Rain froze");
-  // 34-point glyphs in 720 by 400. A preview shows the full-screen look in
+  // 8-point glyphs in 720 by 400. A preview shows the full-screen look in
   // miniature instead: the glyphs shrink with the frame.
   NSString *grid = preview
       ? @"screen.height > 400 && matrixGrid.rows > 12 && matrixGrid.rows === "
-         "Math.ceil(400 / (34 * 400 / screen.height))"
-      : @"matrixGrid.cols === 29 && matrixGrid.rows === 12";
+         "Math.ceil(400 / (8 * 400 / screen.height))"
+      : @"matrixGrid.cols === 125 && matrixGrid.rows === 50";
   Check([Evaluate(web, grid) boolValue], @"Wrong glyph size for this kind of copy");
   if (preview) {
     SaveEvidence(CanvasImage(web), @"preview.png");
@@ -492,12 +508,47 @@ static void CheckMode(Class probe, BOOL preview) {
   NSLog(@"%@ passed", preview ? @"Preview" : @"Full-size");
 }
 
+#pragma mark - Character alphabets
+
+static void CheckCharacters(Class probe) {
+  for (NSString *name in CharacterNames()) {
+    Store(@{MatrixV1CharactersKey: @[name], MatrixV1GlyphSizeKey: @34,
+            MatrixV1MirrorKey: @NO, MatrixV1GlowKey: @0});
+    MatrixV1View *view = MakeCopy(probe, NSMakeSize(720, 400), NO, nil);
+    Start(view);
+    WKWebView *web = Web(view);
+    CheckPage(web, @"green");
+    Check([PageSettings(web)[@"scripts"] isEqual:@[name]], @"Wrong selected script on page");
+    // Capture a fresh actual renderer atlas and every glyph it draws.
+    NSDictionary *drawn = Evaluate(web,
+        @"(() => { const create = document.createElement.bind(document);"
+         "  const glyphs = []; let atlas;"
+         "  document.createElement = tag => { const canvas = create(tag);"
+         "    if (tag === 'canvas' && !atlas) { atlas = canvas;"
+         "      const pen = canvas.getContext('2d'); const text = pen.fillText.bind(pen);"
+         "      pen.fillText = (char, ...args) => { glyphs.push(char); text(char, ...args); }; }"
+         "    return canvas; };"
+         "  try { MatrixV1.start(window); advanceMatrix();"
+         "    return {glyphs, image: atlas.toDataURL().split(',')[1],"
+         "      expected: MatrixV1.buildBag(matrixSettings.scripts).unique};"
+         "  } finally { document.createElement = create; } })()");
+    Check([drawn[@"glyphs"] isEqual:drawn[@"expected"]] && [drawn[@"glyphs"] count] > 0,
+          @"A single-set renderer drew another alphabet");
+    NSData *image = [[NSData alloc] initWithBase64EncodedString:drawn[@"image"] options:0];
+    SaveEvidence(image, [NSString stringWithFormat:@"characters-%@.png", name]);
+    CloseWindows();
+  }
+  Store(@{});
+  NSLog(@"Characters passed");
+}
+
 #pragma mark - Settings reach the page
 
 static void CheckLook(Class probe) {
   NSDictionary *stored = @{
     MatrixV1GlyphSizeKey: @20, MatrixV1GlowKey: @0, MatrixV1SpeedKey: @200,
     MatrixV1MirrorKey: @NO, MatrixV1ColoursKey: @[@"amber"],
+    MatrixV1CharactersKey: @[@"hebrew"],
   };
   Store(stored);
   MatrixV1View *view = MakeCopy(probe, NSMakeSize(1000, 620), NO, nil);
@@ -506,11 +557,15 @@ static void CheckLook(Class probe) {
   Check(fabs(view.animationTimeInterval - 0.05) < 1e-9, @"Speed did not set the frame rate");
   Check([view.matrixColour isEqual:@"amber"], @"Wrong colour name");
   NSDictionary *look = @{@"size": @20, @"glow": @0, @"speed": @200, @"mirror": @NO,
-                         @"colour": @"#ffb000", @"preview": @NO};
+                         @"colour": @"#ffb000", @"preview": @NO, @"scripts": @[@"hebrew"]};
   Check([PageSettings(web) isEqual:look], @"The page did not receive the stored settings");
   CheckPage(web, @"amber");
   Check([Evaluate(web, @"matrixGrid.cols === 69 && matrixGrid.rows === 31") boolValue],
         @"Glyph size did not set the grid");
+  Check([Evaluate(web, @"MatrixV1.readSettings(matrixSettings).scripts.join() === 'hebrew' && "
+                       "MatrixV1.buildBag(matrixSettings.scripts).unique.every(c => "
+                       "c.codePointAt(0) >= 0x05D0 && c.codePointAt(0) <= 0x05EA)") boolValue],
+        @"A single selected set must exclude every other script");
   SaveEvidence(CanvasImage(web), @"canvas-amber.png");
 
   // Stored again unchanged, nothing restarts.
@@ -839,6 +894,11 @@ static NSDictionary *Shown(NSWindow *sheet) {
   for (NSString *key in @[MatrixV1MirrorKey, MatrixV1SameColourKey]) {
     shown[key] = Ticked(sheet, key) ? @YES : @NO;
   }
+  NSMutableArray<NSString *> *characters = [NSMutableArray array];
+  for (NSString *name in CharacterNames()) {
+    if (Ticked(sheet, [@"Characters-" stringByAppendingString:name])) [characters addObject:name];
+  }
+  shown[MatrixV1CharactersKey] = characters;
   shown[MatrixV1ColoursKey] = colours;
   return shown;
 }
@@ -857,7 +917,26 @@ static void CheckSheetLayout(NSWindow *sheet) {
   [content layoutSubtreeIfNeeded];
   NSMutableArray<NSView *> *leaves = [NSMutableArray array];
   Leaves(content, leaves);
-  Check(leaves.count == 3 + 3 + 3 + 1 + 5 + 1 + 1 + 1 + 3, @"Unexpected number of controls");
+  Check(leaves.count == 3 + 3 + 3 + 1 + 5 + 1 + 1 + 1 + 3 + 10, @"Unexpected number of controls");
+  NSArray<NSString *> *titles = @[
+    @"Latin A–Z", @"Digits, symbols", @"Katakana", @"Cyrillic", @"Greek", @"Kanji",
+    @"Hangul", @"Devanagari", @"Hebrew",
+  ];
+  NSMutableArray<NSValue *> *frames = [NSMutableArray array];
+  for (NSUInteger i = 0; i < CharacterNames().count; i++) {
+    NSButton *box = Control(sheet, [@"Characters-" stringByAppendingString:CharacterNames()[i]]);
+    Check([box.title isEqual:titles[i]], @"Wrong character label");
+    NSRect frame = [box convertRect:box.bounds toView:content];
+    if (i % 3) {
+      NSRect previous = frames.lastObject.rectValue;
+      Check(fabs(NSMidY(frame) - NSMidY(previous)) < 1 && NSMinX(frame) > NSMaxX(previous),
+            @"Character sets must have three controls per row in canonical order");
+    } else if (i) {
+      Check(NSMaxY(frame) < NSMinY(frames[i - 3].rectValue),
+            @"Character rows must descend in canonical order");
+    }
+    [frames addObject:[NSValue valueWithRect:frame]];
+  }
   // Frames reach a few points past the 20-point margin the text is aligned to.
   NSRect inside = NSInsetRect(content.bounds, 16, 16);
   for (NSView *leaf in leaves) {
@@ -917,10 +996,17 @@ static void CheckSheet(Class probe) {
   Click(sheet, @"Colour-green");
   Click(sheet, MatrixV1MirrorKey);
   Click(sheet, MatrixV1SameColourKey);
+  for (NSString *name in CharacterNames()) {
+    if (![name isEqual:@"hebrew"]) Click(sheet, [@"Characters-" stringByAppendingString:name]);
+  }
+  Click(sheet, @"Characters-hebrew");
+  Check([Shown(sheet)[MatrixV1CharactersKey] isEqual:@[@"hebrew"]],
+        @"The last character set must stay ticked");
   NSDictionary *edited = @{
     MatrixV1GlyphSizeKey: @20, MatrixV1GlowKey: @65, MatrixV1SpeedKey: @250,
     MatrixV1MirrorKey: @NO, MatrixV1ColoursKey: @[@"amber", @"violet"],
     MatrixV1SameColourKey: @YES,
+    MatrixV1CharactersKey: @[@"hebrew"],
   };
   Check([Shown(sheet) isEqual:edited], @"The controls did not take the edits");
   Click(sheet, @"Colour-amber");
@@ -954,6 +1040,12 @@ static void CheckSheet(Class probe) {
   Click(sheet, @"Colour-green");
   Click(sheet, MatrixV1MirrorKey);
   Click(sheet, MatrixV1SameColourKey);
+  for (NSString *name in CharacterNames()) {
+    if (![name isEqual:@"hebrew"]) Click(sheet, [@"Characters-" stringByAppendingString:name]);
+  }
+  Click(sheet, @"Characters-hebrew");
+  Check([Shown(sheet)[MatrixV1CharactersKey] isEqual:@[@"hebrew"]],
+        @"The last character set must stay ticked");
   ended = NO;
   [parent beginSheet:sheet completionHandler:^(__unused NSModalResponse code) { ended = YES; }];
   WaitFor(^BOOL { return sheet.sheetParent == parent; }, 4, @"The sheet did not attach again");
@@ -973,7 +1065,7 @@ static void CheckSheet(Class probe) {
         @"A running copy ignored the saved options");
   NSDictionary *look = PageSettings(Web(view));
   Check([look[@"size"] isEqual:@20] && [look[@"glow"] isEqual:@65] &&
-            [look[@"mirror"] isEqual:@NO],
+            [look[@"mirror"] isEqual:@NO] && [look[@"scripts"] isEqual:@[@"hebrew"]],
         @"The page did not receive the saved options");
 
   // Defaults only fills in the controls. Shown as a plain window, OK closes it.
@@ -1118,6 +1210,7 @@ int main(int argc, const char *argv[]) {
       CheckSurroundings(saver);
       CheckMode(probe, NO);
       CheckMode(probe, YES);
+      CheckCharacters(probe);
       CheckLook(probe);
       CheckSheet(probe);
       CheckDisplays(probe);

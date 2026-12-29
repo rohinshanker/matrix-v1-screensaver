@@ -61,6 +61,7 @@ static NSColor *ColourFromHex(NSString *hex) {
   NSDictionary<NSString *, NSSlider *> *_sliders;
   NSDictionary<NSString *, NSTextField *> *_values;
   NSDictionary<NSString *, NSButton *> *_colours;
+  NSDictionary<NSString *, NSButton *> *_characters;
   NSDictionary<NSString *, NSButton *> *_switches;  // the on/off settings, by key
 }
 
@@ -159,12 +160,37 @@ static NSTextField *Label(NSString *text) {
   [rows addObject:@[Label(@"Colours:"), list]];
   [rows addObject:@[[[NSView alloc] init], _switches[MatrixV1MirrorKey]]];
 
+  NSArray<NSString *> *titles = @[
+    @"Latin A–Z", @"Digits, symbols", @"Katakana", @"Cyrillic", @"Greek", @"Kanji",
+    @"Hangul", @"Devanagari", @"Hebrew",
+  ];
+  NSArray<NSString *> *names = [MatrixV1View matrixCharacterNames];
+  NSMutableDictionary<NSString *, NSButton *> *characters = [NSMutableDictionary dictionary];
+  NSMutableArray<NSArray<NSView *> *> *characterRows = [NSMutableArray array];
+  for (NSUInteger row = 0; row < 3; row++) {
+    NSMutableArray<NSView *> *boxes = [NSMutableArray array];
+    for (NSUInteger column = 0; column < 3; column++) {
+      NSUInteger index = row * 3 + column;
+      NSButton *box = [NSButton checkboxWithTitle:titles[index] target:self
+                                          action:@selector(characterToggled:)];
+      box.identifier = [@"Characters-" stringByAppendingString:names[index]];
+      characters[names[index]] = box;
+      [boxes addObject:box];
+    }
+    [characterRows addObject:boxes];
+  }
+  _characters = characters;
+  NSGridView *characterGrid = [NSGridView gridViewWithViews:characterRows];
+  characterGrid.columnSpacing = 16;
+  characterGrid.rowSpacing = 6;
+  [rows addObject:@[Label(@"Characters:"), characterGrid]];
+
   NSGridView *grid = [NSGridView gridViewWithViews:rows];
   grid.rowSpacing = 12;
   grid.columnSpacing = 10;
   grid.yPlacement = NSGridCellPlacementCenter;
   [grid columnAtIndex:0].xPlacement = NSGridCellPlacementTrailing;
-  for (NSInteger row = 3; row < 5; row++) {
+  for (NSInteger row = 3; row < 6; row++) {
     [grid mergeCellsInHorizontalRange:NSMakeRange(1, 2) verticalRange:NSMakeRange(row, 1)];
   }
   [grid cellAtColumnIndex:0 rowIndex:3].yPlacement = NSGridCellPlacementTop;
@@ -208,6 +234,10 @@ static NSTextField *Label(NSString *text) {
     BOOL chosen = [settings[MatrixV1ColoursKey] containsObject:name];
     _colours[name].state = chosen ? NSControlStateValueOn : NSControlStateValueOff;
   }
+  for (NSString *name in _characters) {
+    _characters[name].state = [settings[MatrixV1CharactersKey] containsObject:name]
+        ? NSControlStateValueOn : NSControlStateValueOff;
+  }
   for (NSString *key in _switches) {
     _switches[key].state = [settings[key] boolValue] ? NSControlStateValueOn
                                                      : NSControlStateValueOff;
@@ -235,6 +265,18 @@ static NSTextField *Label(NSString *text) {
   if (![self chosenColours].count) box.state = NSControlStateValueOn;
 }
 
+- (NSArray<NSString *> *)chosenCharacters {
+  NSMutableArray<NSString *> *chosen = [NSMutableArray array];
+  for (NSString *name in [MatrixV1View matrixCharacterNames]) {
+    if (_characters[name].state == NSControlStateValueOn) [chosen addObject:name];
+  }
+  return chosen;
+}
+
+- (void)characterToggled:(NSButton *)box {
+  if (![self chosenCharacters].count) box.state = NSControlStateValueOn;
+}
+
 - (void)restoreDefaults:(__unused id)sender {
   [self show:[MatrixV1View matrixDefaultSettings]];
 }
@@ -249,6 +291,7 @@ static NSTextField *Label(NSString *text) {
     [_defaults setBool:_switches[key].state == NSControlStateValueOn forKey:key];
   }
   [_defaults setObject:[self chosenColours] forKey:MatrixV1ColoursKey];
+  [_defaults setObject:[self chosenCharacters] forKey:MatrixV1CharactersKey];
   [_defaults synchronize];
   [NSNotificationCenter.defaultCenter postNotificationName:MatrixV1SettingsChanged object:nil];
   [self close];
@@ -284,6 +327,11 @@ static NSTextField *Label(NSString *text) {
 
 #pragma mark Settings and colours
 
++ (NSArray<NSString *> *)matrixCharacterNames {
+  return @[@"latin", @"digits", @"katakana", @"cyrillic", @"greek", @"kanji",
+           @"hangul", @"devanagari", @"hebrew"];
+}
+
 + (NSArray<NSString *> *)matrixColourNames {
   return @[@"green", @"amber", @"ice", @"crimson", @"violet"];
 }
@@ -304,7 +352,8 @@ static NSTextField *Label(NSString *text) {
 
 + (NSDictionary<NSString *, id> *)matrixDefaultSettings {
   return @{
-    MatrixV1GlyphSizeKey: @34, MatrixV1GlowKey: @100, MatrixV1SpeedKey: @100,
+    MatrixV1GlyphSizeKey: @8, MatrixV1GlowKey: @100, MatrixV1SpeedKey: @100,
+    MatrixV1CharactersKey: [self matrixCharacterNames],
     MatrixV1MirrorKey: @YES, MatrixV1ColoursKey: @[@"green"], MatrixV1SameColourKey: @NO,
   };
 }
@@ -322,7 +371,15 @@ static NSTextField *Label(NSString *text) {
   for (NSString *name in [self matrixColourNames]) {
     if ([list isKindOfClass:NSArray.class] && [list containsObject:name]) [colours addObject:name];
   }
+  id characterList = stored(MatrixV1CharactersKey);
+  NSMutableArray<NSString *> *characters = [NSMutableArray array];
+  for (NSString *name in [self matrixCharacterNames]) {
+    if ([characterList isKindOfClass:NSArray.class] && [characterList containsObject:name]) {
+      [characters addObject:name];
+    }
+  }
   return @{
+    MatrixV1CharactersKey: characters.count ? characters : fallback[MatrixV1CharactersKey],
     MatrixV1GlyphSizeKey:
         Stepped(stored(MatrixV1GlyphSizeKey), fallback[MatrixV1GlyphSizeKey], 8, 56, 1),
     MatrixV1GlowKey: Stepped(stored(MatrixV1GlowKey), fallback[MatrixV1GlowKey], 0, 150, 5),
@@ -455,6 +512,7 @@ static NSTextField *Label(NSString *text) {
   }
 
   NSDictionary<NSString *, id> *look = @{
+    @"scripts": settings[MatrixV1CharactersKey],
     @"size": settings[MatrixV1GlyphSizeKey],
     @"glow": settings[MatrixV1GlowKey],
     @"speed": settings[MatrixV1SpeedKey],

@@ -7,18 +7,22 @@ NS_ASSUME_NONNULL_BEGIN
 // Keys of the look settings, in the saver's defaults and in settings
 // dictionaries. In the options sheet each control's identifier is its key;
 // a slider's value label adds "Value" and a colour's checkbox is
-// "Colour-<name>". The buttons are "Defaults", "Cancel" and "OK".
+// "Colour-<name>" and a character checkbox is "Characters-<id>". The buttons are "Defaults", "Cancel" and "OK".
 static NSString *const MatrixV1GlyphSizeKey = @"GlyphSize";  // points, 8 to 56
 static NSString *const MatrixV1GlowKey = @"Glow";            // percent, 0 to 150 in fives
 static NSString *const MatrixV1SpeedKey = @"Speed";          // percent, 25 to 300 in 25s
 static NSString *const MatrixV1MirrorKey = @"Mirror";        // boolean
 static NSString *const MatrixV1ColoursKey = @"Colours";      // palette names, never empty
+static NSString *const MatrixV1CharactersKey = @"Characters";  // script ids, never empty
 static NSString *const MatrixV1SameColourKey = @"SameColour";  // boolean: displays share one
 
 // Posted in this process when the options sheet saves. Running copies reload.
 static NSString *const MatrixV1SettingsChanged = @"MatrixV1SettingsChanged";
 
 @interface MatrixV1View : ScreenSaverView
+
+/// Character ids in menu order.
++ (NSArray<NSString *> *)matrixCharacterNames;
 
 /// Palette names in menu order.
 + (NSArray<NSString *> *)matrixColourNames;

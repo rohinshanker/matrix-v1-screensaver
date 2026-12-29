@@ -2,7 +2,8 @@
 
 A macOS screen saver of digital rain. Characters stay in their cells and falling
 drops light them, each with a white tip and a fading trail. The rain mixes Latin
-letters and digits with half-width katakana, Cyrillic and Greek.
+letters, digits and symbols with half-width katakana, Cyrillic, Greek, kanji,
+Hangul, Devanagari and Hebrew.
 
 The look follows Jahobr's
 [Digital rain animation](https://commons.wikimedia.org/wiki/File:Digital_rain_animation_medium_letters_shine.gif)
@@ -37,9 +38,10 @@ Screen Saver settings, then Options:
 
 | Option | Range | Default |
 | --- | --- | --- |
-| Glyph size | 8 to 56 pt | 34 pt |
+| Glyph size | 8 to 56 pt | 8 pt |
 | Glow | 0 to 150% | 100% |
 | Speed | 25 to 300% | 100% (ten rows a second) |
+| Characters | any of the nine character sets | all nine |
 | Colours | any of green, amber, ice blue, crimson, violet | green |
 | Same colour on each screen | on or off | off |
 | Mirror characters | on or off | on |
