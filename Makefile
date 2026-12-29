@@ -33,7 +33,7 @@ check:
 	xcrun clang $(FLAGS) -arch arm64 -arch x86_64 -Isrc tests/CheckSaver.m $(FRAMEWORKS) -o $(CHECK)
 
 test: build check
-	node --test tests/matrix.test.js
+	node --test tests/matrix.test.js tests/preview.test.js
 	python3 -B tests/test_measure.py
 	arch -$(ARCH) $(CHECK) "$(CURDIR)/$(SAVER)"
 
