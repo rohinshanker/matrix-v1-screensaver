@@ -923,7 +923,7 @@ static void CheckSameColour(Class probe) {
 #pragma mark - Hidden copies
 
 static void CheckHiddenCopies(Class probe) {
-  // Preview, display, visible, hidden seconds, other visible, expected draw.
+  // Preview, display, visible, covered seconds, other visible, expected draw.
   NSArray<NSArray<NSNumber *> *> *cases = @[
     @[@NO, @YES, @NO, @0, @YES, @YES],
     @[@NO, @YES, @NO, @0.99, @YES, @YES],
@@ -936,8 +936,8 @@ static void CheckHiddenCopies(Class probe) {
   ];
   for (NSArray<NSNumber *> *row in cases) {
     Check([probe matrixShouldDrawPreview:row[0].boolValue hasDisplay:row[1].boolValue
-                                visible:row[2].boolValue secondsHidden:row[3].doubleValue
-                         anotherVisible:row[4].boolValue] == row[5].boolValue,
+                                visible:row[2].boolValue anotherVisible:row[4].boolValue
+                         secondsCovered:row[3].doubleValue] == row[5].boolValue,
           @"Hidden copies: pure visibility rule");
   }
   Store(@{});
@@ -983,7 +983,19 @@ static void CheckHiddenCopies(Class probe) {
   SetVisible(preview, NO);
   SetVisible(front, YES);
   [back animateOneFrame];
-  Check(!Web(back), @"Hidden copies: continuously hidden copy did not yield again");
+  WKWebView *resumed = Web(back);
+  Check(resumed != nil, @"Hidden copies: a resumed copy yielded without a new grace");
+  // A visible copy whose report flickers must not rebuild the hidden one's page.
+  for (int i = 0; i < 15; i++) {
+    SetVisible(front, i % 2 == 1);
+    [back animateOneFrame];
+    Run(0.1);
+  }
+  Check(Web(back) == resumed, @"Hidden copies: visibility flicker rebuilt a page");
+  SetVisible(front, YES);
+  [back animateOneFrame];
+  Run(1.3);
+  Check(!Web(back), @"Hidden copies: covered copy did not yield after a steady second");
   SetVisible(back, YES);
   [back animateOneFrame];
   Check(Web(back) != nil, @"Hidden copies: visible copy must resume immediately");
@@ -1372,16 +1384,21 @@ static void Hold(Class probe, NSArray<NSString *> *arguments) {
   @autoreleasepool {
     for (MatrixV1View *copy in copies) Start(copy);
     for (MatrixV1View *copy in copies) {
-      if (!Web(copy)) continue;
+      Check(Web(copy) != nil, @"hold: a copy started without a page");
       CheckRain(Web(copy), copy.matrixColour);
       Evaluate(Web(copy), @"window.ticks = 0; const tick = window.advanceMatrix;"
                            "window.advanceMatrix = () => { tick(); ticks++; }; void 0");
     }
   }
+  // With "one", the first copy on each display is visible and the rest yield.
+  BOOL one = [visible isEqual:@"one"];
   NSMutableSet<NSNumber *> *seen = [NSMutableSet set];
+  NSMutableArray<NSNumber *> *draws = [NSMutableArray array];
   for (MatrixV1View *copy in copies) {
     NSNumber *display = [copy matrixDisplayKey];
-    SetVisible(copy, [visible isEqual:@"one"] && ![seen containsObject:display]);
+    BOOL first = ![seen containsObject:display];
+    SetVisible(copy, one && first);
+    [draws addObject:@(!one || first)];
     [seen addObject:display];
   }
   NSDate *began = NSDate.date;
@@ -1394,9 +1411,14 @@ static void Hold(Class probe, NSArray<NSString *> *arguments) {
   }
   NSTimeInterval elapsed = -began.timeIntervalSinceNow;
   NSMutableArray<NSString *> *rates = [NSMutableArray array];
-  for (MatrixV1View *copy in copies) {
-    double rate = Web(copy) ? [Evaluate(Web(copy), @"ticks") doubleValue] / elapsed : 0;
-    [rates addObject:[NSString stringWithFormat:@"%.2f", rate]];
+  for (NSUInteger i = 0; i < copies.count; i++) {
+    WKWebView *page = Web(copies[i]);
+    double ticks = page ? [Evaluate(page, @"ticks") doubleValue] : 0;
+    // A copy that stopped, or kept drawing when it should have yielded, would
+    // make this a measurement of some other workload.
+    Check((page != nil) == draws[i].boolValue && (ticks > 0) == draws[i].boolValue,
+          @"hold: a copy did not end in the state its mode expects");
+    [rates addObject:[NSString stringWithFormat:@"%.2f", ticks / elapsed]];
   }
   printf("frames_per_second %s\n", [rates componentsJoinedByString:@" "].UTF8String);
   fflush(stdout);

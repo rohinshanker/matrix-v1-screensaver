@@ -325,7 +325,7 @@ static NSTextField *Label(NSString *text) {
   WKWebView *_webView;
   NSURL *_page;
   BOOL _framePending;
-  NSTimeInterval _hiddenSince;
+  NSTimeInterval _coveredSince;  // when another copy began covering this one, or 0
   NSTimeInterval _diagnosticAt;
   NSTimeInterval _inputBoundary;
   BOOL _sawInput;
@@ -417,9 +417,9 @@ static NSTextField *Label(NSString *text) {
 + (BOOL)matrixShouldDrawPreview:(BOOL)preview
                     hasDisplay:(BOOL)hasDisplay
                        visible:(BOOL)visible
-                 secondsHidden:(NSTimeInterval)secondsHidden
-                anotherVisible:(BOOL)anotherVisible {
-  return preview || !hasDisplay || visible || secondsHidden < 1 || !anotherVisible;
+                anotherVisible:(BOOL)anotherVisible
+                secondsCovered:(NSTimeInterval)secondsCovered {
+  return preview || !hasDisplay || visible || !anotherVisible || secondsCovered < 1;
 }
 
 - (BOOL)matrixIsVisible {
@@ -509,7 +509,7 @@ static NSTextField *Label(NSString *text) {
   os_log(Log(),
          "%p start display=%{public}@ colour=%{public}@ shared=%d preview=%d visible=%d",
          self, display, _matrixColour, shared, self.isPreview, [self matrixIsVisible]);
-  _hiddenSince = [self matrixIsVisible] ? 0 : NSProcessInfo.processInfo.systemUptime;
+  _coveredSince = 0;
   _diagnosticAt = NSProcessInfo.processInfo.systemUptime + 1;
 
   // macOS hosts the view in a window that WebKit considers occluded, which
@@ -612,8 +612,6 @@ static NSTextField *Label(NSString *text) {
     return;
   }
   BOOL visible = [self matrixIsVisible];
-  if (visible) _hiddenSince = 0;
-  else if (!_hiddenSince) _hiddenSince = now;
   BOOL anotherVisible = NO;
   for (MatrixV1View *copy in Copies()) {
     // A preview is a small window, so seeing it says nothing about the display.
@@ -623,11 +621,15 @@ static NSTextField *Label(NSString *text) {
       break;
     }
   }
+  // The grace starts again whenever the cover lifts, so a flickering report
+  // leaves the page alone instead of rebuilding it.
+  if (visible || !anotherVisible) _coveredSince = 0;
+  else if (!_coveredSince) _coveredSince = now;
   BOOL draw = [MatrixV1View matrixShouldDrawPreview:self.isPreview
                                       hasDisplay:_display != nil
                                          visible:visible
-                                   secondsHidden:visible ? 0 : now - _hiddenSince
-                                  anotherVisible:anotherVisible];
+                                  anotherVisible:anotherVisible
+                                  secondsCovered:_coveredSince ? now - _coveredSince : 0];
   if (draw != (_webView != nil)) {
     if (draw) [self matrixCreatePage];
     else [self matrixRemovePage];

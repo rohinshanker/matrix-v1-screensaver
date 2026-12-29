@@ -58,12 +58,14 @@ static NSString *const MatrixV1SettingsChanged = @"MatrixV1SettingsChanged";
 - (nullable NSNumber *)matrixDisplayKey;
 - (BOOL)matrixIsVisible;
 
-/// Hidden copies yield their page only while another copy can show the display.
+/// Whether a copy keeps its page. A full-size copy on a display gives it up
+/// once it has been covered for a second: hidden, all that time, while another
+/// full-size copy on its display could be seen.
 + (BOOL)matrixShouldDrawPreview:(BOOL)preview
                     hasDisplay:(BOOL)hasDisplay
                        visible:(BOOL)visible
-                 secondsHidden:(NSTimeInterval)secondsHidden
-                anotherVisible:(BOOL)anotherVisible;
+                anotherVisible:(BOOL)anotherVisible
+                secondsCovered:(NSTimeInterval)secondsCovered;
 /// Seconds since the last key press, click or scroll.
 - (NSTimeInterval)matrixSecondsSinceInput;
 

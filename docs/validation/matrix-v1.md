@@ -118,6 +118,8 @@ rebuilt. The `render` mode compares the two renderers on seeded rain.
   | Ignore visibility; ignore the one-second grace; suppress without another visible copy; suppress previews | Hidden copies: pure visibility rule (each break checked separately) |
   | Never resume a suppressed copy; delay resumption | Hidden copies: fallback must resume immediately (each break checked separately) |
   | Count a visible preview as covering its display; give a hidden copy its page back on a repeat start | Hidden copies |
+  | Keep the grace running while the cover is lifted, so a flickering report rebuilds the page | Hidden copies |
+  | Let a hold pass when a copy has no page at the start, stops, or keeps drawing when it should yield | `make measure` (the hold fails) |
   | Draw with the 2D fallback where WebGL2 works | Every page check: "The page must draw with WebGL2" |
   | Log a fixed renderer name, or none, at page start | Full-size: "Expected the log line … renderer=…" |
   | Keep the GPU renderer when WebGL2 is unavailable | Full-size: "The page did not fall back to the 2D canvas" |
@@ -171,15 +173,17 @@ withholds WebGL2 and the saver costs what the 2D renderer did.
 ## Hidden copies
 
 A fresh start creates a page immediately. A full-size animating copy releases
-its web view after one continuous second hidden, measured with system uptime,
-only while another full-size animating copy on its display reports visible. It
-stays black and animating, retains its colour and display membership, and
-continues checking input, settings and display changes; a repeat start with
-nothing changed leaves it as it is. The next frame recreates its page
-immediately when it becomes visible or no other full-size copy reports
-visible. Previews and copies on no display always draw, and a visible preview
-does not stand in for its display. When visibility is unavailable (all copies
-report hidden), every copy draws as before.
+its web view once it has been covered for one second of system uptime: hidden,
+for all of that second, while another full-size animating copy on its display
+reported visible. The second starts again whenever the cover lifts, so a
+report that flickers leaves the page alone. A copy without its page stays
+black and animating, retains its colour and display membership, and continues
+checking input, settings and display changes; a repeat start with nothing
+changed leaves it as it is. The next frame recreates its page immediately when
+it becomes visible or no other full-size copy reports visible. Previews and
+copies on no display always draw, and a visible preview does not stand in for
+its display. When visibility is unavailable (all copies report hidden), every
+copy draws as before.
 
 The overridable `matrixIsVisible` reads `NSWindowOcclusionStateVisible`.
 The probe supplies visibility explicitly, defaulting to hidden. `Hidden copies`
@@ -196,8 +200,9 @@ properties the host actually reports from the visibility hook used by tests.
 copies. Plain `make measure` keeps all eight drawing, with none reporting
 visible. The JSON names the mode as `visible` (`none` or `one`); a suppressed
 copy reports zero frames per second. Both modes sample after the same settling
-period and use the same eight sizes and displays. Do not compare them to the
-older reference figures as if those had been remeasured.
+period and use the same eight sizes and displays. The hold fails, and so
+measures nothing, unless every copy starts with a page and ends as its mode
+expects: all eight drawing, or three drawing and five without a page.
 
 For one real showing on three displays, read the lifecycle log above. Group
 start and window diagnostic lines by copy pointer and display key. Look for
