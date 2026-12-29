@@ -8,6 +8,29 @@ The look follows Jahobr's
 [Digital rain animation](https://commons.wikimedia.org/wiki/File:Digital_rain_animation_medium_letters_shine.gif)
 generator (Wikimedia Commons, CC0).
 
+## Preview
+
+[Try the rain in a browser](https://rohinshanker.github.io/matrix-v1-screensaver/).
+The page is a preview of the look with the same options; the saver itself is
+the download below.
+
+## Download
+
+For macOS 12 or newer:
+
+- [Matrix v1 for Apple silicon](https://github.com/rohinshanker/matrix-v1-screensaver/releases/latest/download/Matrix-v1-apple-silicon.zip)
+  (M1 and later)
+- [Matrix v1 for Intel](https://github.com/rohinshanker/matrix-v1-screensaver/releases/latest/download/Matrix-v1-intel.zip)
+
+Unzip, double-click `Matrix v1.saver` and let System Settings install it. The
+builds are signed ad hoc and not notarised by Apple, so macOS may refuse to
+load a downloaded copy. If it does, either allow it under System Settings,
+Privacy & Security, "Open Anyway", or clear the download flag yourself:
+
+```zsh
+xattr -dr com.apple.quarantine ~/Library/Screen\ Savers/Matrix\ v1.saver
+```
+
 ## Options
 
 Screen Saver settings, then Options:
@@ -35,6 +58,7 @@ and Python 3.9 or newer.
 ```zsh
 make test      # build, then run the page, sampler and offscreen saver checks
 make install   # copy the built saver to ~/Library/Screen Savers
+make dist      # build and check the two release zips in build/dist
 ```
 
 [docs/validation/matrix-v1.md](docs/validation/matrix-v1.md) covers what the
@@ -44,5 +68,6 @@ checks establish, how to measure CPU and memory, and what to confirm by hand.
 
 - `page/` is the animation: a canvas page the saver loads from its bundle.
 - `src/` is the native view that hosts the page, and the options sheet.
+- `preview/` is the browser preview published with GitHub Pages.
 - `tests/` holds the page tests, the offscreen host that loads the built saver,
   and the CPU and memory sampler.
