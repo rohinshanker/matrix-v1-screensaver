@@ -1,0 +1,191 @@
+# Matrix v1: build, check, measure and install
+
+Run everything from the project root on macOS 12 or newer with the Xcode
+command-line tools, Node.js 20 or newer and Python 3.9 or newer. The native
+checks need a logged-in session with a display.
+
+## Commands
+
+- `make build` assembles `build/Matrix v1.saver` for arm64 and x86_64 from
+  `src/`, `page/`, `Info.plist` and `thumbnail.tiff`, signs it locally without
+  a signing identity and runs `make verify`. Rebuild after any change.
+- `make verify` checks the property list, both architectures and the signature.
+- `make test` rebuilds, then runs the page tests, the sampler tests and the
+  offscreen host. It takes about a minute. `make test ARCH=x86_64` runs the
+  Intel slice through Rosetta; the host logs which slice it is checking.
+- `MATRIX_EVIDENCE=/an/existing/folder make test` also saves the canvas, a
+  preview at the default and at the smallest glyph size, one composited
+  snapshot per display and the options sheet in light and dark appearance.
+  Look at them after changing the page or the sheet.
+- `make thumbnail` redraws `thumbnail.tiff` from the built saver. Rebuild
+  afterwards to include it.
+- `make measure LOOK="34 100 100"` measures CPU and memory for a glyph size,
+  glow and speed. It uses the bundle as built and does not rebuild it, and
+  runs the same slice as `make test`; the JSON line names it.
+- `make install` copies the built saver to `~/Library/Screen Savers`.
+
+## What the offscreen host establishes
+
+`tests/CheckSaver.m` loads the built bundle into windows placed off screen, in
+real WebKit:
+
+- stored settings are snapped, clamped and filtered, and reach the page;
+- the colour rule, both as a pure function and with four copies on three
+  displays, and a copy that starts on no display, reaches one and leaves it;
+- the same-colour option: every copy agrees, each showing picks again, and
+  the option can be switched while the saver shows;
+- starting, repeat starts, resizing, a lost renderer, the session unlock, the
+  input-age release and a fresh restart, for full-size and preview copies;
+- a preview with the grid of its full screen, down to the smallest glyphs;
+- the options sheet's controls, layout, Cancel, OK and Defaults, presented with
+  `beginSheet:completionHandler:` as the system host does and as a plain window;
+- ten frames a second for 12 s in windows WebKit considers hidden, and
+  composited snapshots that keep changing.
+
+It cannot establish the lock screen, the sheet inside System Settings, or the
+colours on the real displays. See "By hand", and the log under "Colours across
+displays" for what the real host did.
+
+## Test rules
+
+- Never post a distributed notification. A posted `com.apple.screensaver.*` or
+  unlock name reaches every saver on the Mac. The host calls the view's handler
+  directly instead.
+- The test subclass replaces three things the view reads from its
+  surroundings: the age of the last input, the settings store (kept in memory)
+  and the display key. The real saver's settings are never read or written,
+  and a run leaves nothing in `~/Library/Preferences`.
+- Do not evaluate JavaScript during the cadence run. A query can wake a
+  suspended page and hide a freeze.
+- Savers share one host process, so Objective-C class names must be unique to
+  this bundle.
+- A behaviour check is accepted once a build with that behaviour broken fails
+  it. Breaks to repeat after touching the code they cover:
+
+  | Break | Check that must fail |
+  | --- | --- |
+  | Count every colour as unused, or skip the same-display rule | Colour choice |
+  | Report no display for a copy whose window is on one | Surroundings |
+  | Return early from every repeat start | Preview |
+  | Drop the display check in `-animateOneFrame`, or skip it when the copy leaves its display | Displays, or Copies on no display |
+  | Let a copy on no display hold a colour back | Copies on no display, in about one run in a thousand not |
+  | Compare displays so that two copies on none differ | Full-size |
+  | Keep a stopped copy's colour, or count copies with no colour | Displays, or the lifecycle's unlock cleanup |
+  | Do not list copies at init | Displays |
+  | Ignore the same-colour option, pick the shared colour on every start, never pick it again, or keep an old pick when the option is switched on | Same colour |
+  | Skip reading, showing or storing the same-colour option | Settings or Options sheet |
+  | Ignore speed, colour or the preview flag when starting the page | Look settings, Full-size or Preview |
+  | Let the last colour be cleared; save on Cancel or on Defaults; skip a stored value or the announcement on OK; leave the sheet up | Options sheet |
+  | Stop on another session's unlock, or ignore this session's | Full-size |
+  | Skip the reload after a lost renderer | Full-size |
+  | Release on a single input, release previews, or keep input from before a repeat start | Full-size or Preview |
+  | Evaluate nothing in `-animateOneFrame` | Full-size: "Rain froze" |
+  | Any single change to the rain rules, glow weights, compositing order or settings parsing in `page/matrix.js` | `tests/matrix.test.js` |
+
+## Colours across displays
+
+The contract, in `+matrixColourFrom:forDisplay:taken:`: a display keeps the
+colour of a copy already drawing on it while that colour is still ticked.
+Otherwise the copy draws at random from the ticked colours that the fewest
+other displays use. A running copy keeps its page, and so its colour, through
+repeat starts unless its settings or display change.
+
+With `SameColour` on, that rule is skipped. Every copy takes its colour from
+one random pick held by the process, so copies agree in whatever order they
+start. The pick is drawn again when a copy starts while no copy is showing a
+shared colour, which gives each showing of the saver its own.
+
+All copies live in one host process, so the rule needs only an in-memory list
+of the copies. A copy's display is the `NSScreenNumber` of its window's
+screen. macOS can start a copy before its window is on a display: that copy
+holds no colour back, since nothing shows it, and picks again when it
+reaches, changes or leaves a display.
+
+On macOS 26 the real host ran five to eight copies on a three-display
+Mac (its log of 2026-12-28): three or four on one display and one or
+two on each of the others, every one already on its display when it
+started. Copies on one display share its colour instead of using colours up;
+in that log the three displays always differed with three colours ticked. To
+see what the real host did after an activation:
+
+```zsh
+/usr/bin/log show --info --last 10m \
+  --predicate 'subsystem == "local.matrix-v1.screensaver"'
+```
+
+Each started copy logs
+`start display=<key> colour=<name> shared=<0|1> preview=<0|1>`. Copies with
+the same display key must show the same colour, and different keys different
+colours while enough colours are ticked; with `shared=1` every copy must show
+the same one. `display=(null)` means the
+copy was on no display when it started; a second line follows once it is.
+
+## Settings
+
+Settings live in `ScreenSaverDefaults` under the module name
+`local.matrix-v1.screensaver`. In the sandboxed host that is
+`~/Library/Containers/com.apple.ScreenSaver.Engine.legacyScreenSaver/Data/Library/Preferences/ByHost/local.matrix-v1.screensaver.<id>.plist`;
+read it with `plutil -p`. Every start reads the settings again. A save is
+announced only inside the process that showed the sheet; copies elsewhere pick
+the change up at their next start. In the real host's log of 2026-12-28 the
+display copies restarted in the newly ticked colours within a second of a save.
+
+## CPU and memory
+
+`make measure` starts a fresh host with eight copies, the most the real host
+was seen to run with three displays, in windows of 1512 × 982 (four) and 1920 × 1080
+(four) at 2×, lets them settle for 6 s, then reads CPU time over
+20 s and the group memory footprint for the host and its own WebKit services.
+Close other heavy work first. CPU time includes the WebKit GPU process but
+says nothing about GPU power. Each command the sampler runs has 10 s, the host
+holds its copies long enough for the slowest one, and a host that hangs is
+killed after 71 s.
+
+Reference figures for eight copies on the arm64 slice of an M1-generation Apple silicon Mac,
+2026-12-28, while it ran other work. Treat differences under a
+tenth of a core as noise. Four copies (two per display size) read 0.40 cores
+and 740 MB at the default look:
+
+| Glyph size, glow, speed | CPU cores | Memory | Frames a second |
+| --- | --- | --- | --- |
+| 34 pt, 100%, 100% (default) | 0.58 | 1.4 GB | 10 |
+| 34 pt, 0%, 100% | 0.47 | 1.2 GB | 10 |
+| 20 pt, 100%, 100% | 0.75 | 1.6 GB | 10 |
+| 12 pt, 100%, 100% | 1.24 | 1.4 GB | 10 |
+| 8 pt, 100%, 100% | 2.31 | 1.4 GB | 10 |
+| 34 pt, 100%, 300% | 1.40 | 1.4 GB | 30 |
+| 8 pt, 150%, 300% | 3.18 | 1.4 GB | 10 to 14 of 30 |
+
+Every lit glyph is redrawn each frame, so the cost follows the number of
+glyphs times the speed. When a frame is still being drawn the next one is
+skipped, which bounds the worst case at about one core per copy. A preview
+draws the grid of its full screen, so small glyphs cost more there too while
+Screen Saver settings are open; that cost has not been measured. For
+comparison, the GitHub Matrix saver's own `make memory` reported 374 MB for two
+copies on the same day.
+
+## Install, update and remove
+
+- Close System Settings before replacing an installed copy; `make install`
+  refuses a replacement while it is open. The whole bundle is replaced, which
+  keeps the signature valid. A first install replaces nothing and can go
+  ahead; reopen Screen Saver settings to see the new saver.
+- A running host keeps the code it loaded. After replacing an installed build,
+  restart each stale `legacyScreenSaver` host while no saver is on screen:
+  `pgrep -x legacyScreenSaver` lists them, `lsof -p <pid>` shows the bundle a
+  host has loaded, and `kill <pid>` ends it. macOS starts a new host when one
+  is next needed. Other savers share that host.
+- To remove the saver, close System Settings and delete
+  `~/Library/Screen Savers/Matrix v1.saver`.
+
+## By hand
+
+These need the real host:
+
+- In Screen Saver settings, select Matrix v1 and open Options. The sheet
+  opens, Cancel and OK close it, and the preview takes the new look after OK.
+- Start the saver on every display. Rain fills each display, the colours
+  differ when enough are ticked, and input dismisses it at once.
+- Tick "Same colour on each screen" and start it again. Every display shows
+  one colour, and not always the same one from one showing to the next.
+- After a few activations, read the log as above.
