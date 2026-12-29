@@ -12,6 +12,7 @@ const MatrixV1 = (() => {
   const FONT_SCALE = 1.08;
   const MAX_SCALE = 2;
   const TICKS_PER_SECOND = 10;
+  const FLIP_RATE = 0.04;  // character changes per cell per tick
 
   const range = (from, to) =>
     Array.from({length: to - from + 1}, (_, i) => String.fromCodePoint(from + i)).join('');
@@ -62,7 +63,8 @@ const MatrixV1 = (() => {
 
   /**
    * The weighted character bag. Cells hold an index into `bag`; a column's
-   * second drop reads it back to front, as the generator does.
+   * second drop reads it back to front, as the generator does. `unique` lists
+   * each character once, in atlas order, and `tiles` maps `bag` onto it.
    */
   function buildBag(ids = DEFAULTS.scripts) {
     const bag = [];
@@ -72,7 +74,9 @@ const MatrixV1 = (() => {
       const repeats = Math.max(1, Math.round(60 * script.weight / chars.length));
       for (let r = 0; r < repeats; r++) bag.push(...chars);
     }
-    return {bag, unique: [...new Set(bag)]};
+    const unique = [...new Set(bag)];
+    const tile = new Map(unique.map((char, id) => [char, id]));
+    return {bag, unique, tiles: Uint16Array.from(bag, char => tile.get(char))};
   }
 
   /**
@@ -113,7 +117,6 @@ const MatrixV1 = (() => {
   class Rain {
     constructor({cols, rows, random, bagSize}) {
       Object.assign(this, {cols, rows, random, bagSize});
-      this.flipRate = 0.04;  // character changes per cell per tick
       this.dropLength = Math.max(6, Math.round(interp(rows, [6, 12, 25], [15, 25, 35])));
       this.cycle = Math.max(2 * this.dropLength,
                             Math.round(interp(rows, [6, 12, 25], [60, 150, 250])));
@@ -165,7 +168,7 @@ const MatrixV1 = (() => {
           column.rest = cycle - gap;
         }
       }
-      this.flipDebt += this.glyph.length * this.flipRate;
+      this.flipDebt += this.glyph.length * FLIP_RATE;
       for (; this.flipDebt >= 1; this.flipDebt--) {
         const cell = randInt(random, 0, this.glyph.length - 1);
         this.glyph[cell] = randInt(random, 0, this.bagSize - 1);
@@ -176,17 +179,17 @@ const MatrixV1 = (() => {
     paint(frame) {
       const {cols, rows, dropLength, distance, second} = this;
       distance.fill(0xFFFF);
-      this.columns.forEach((column, c) => {
+      for (let c = 0; c < cols; c++) {
         // Drops are kept oldest first, so a newer drop's trail overwrites the
         // older one above its tip: the tip that passed last owns the cell.
-        for (const drop of column.drops) {
+        for (const drop of this.columns[c].drops) {
           const bottom = Math.min(rows - 1, drop.head);
           for (let r = Math.max(0, drop.head - dropLength + 1); r <= bottom; r++) {
             distance[r * cols + c] = drop.head - r;
             second[r * cols + c] = drop.second;
           }
         }
-      });
+      }
       for (let i = 0; i < distance.length; i++) {
         const lit = distance[i] !== 0xFFFF;
         frame.lum[i] = lit ? this.rampLum[distance[i]] : 0;
@@ -206,7 +209,6 @@ const MatrixV1 = (() => {
       this.canvas = doc.createElement('canvas');
       this.canvas.width = perRow * this.tileW;
       this.canvas.height = Math.ceil(chars.length / perRow) * this.tileH;
-      this.index = new Map();
       this.xs = new Uint16Array(chars.length);
       this.ys = new Uint16Array(chars.length);
 
@@ -225,9 +227,16 @@ const MatrixV1 = (() => {
         pen.scale((mirror ? -1 : 1) * Math.min(1, widest / pen.measureText(char).width), 1);
         pen.fillText(char, 0, 0);
         pen.restore();
-        this.index.set(char, id);
       });
     }
+  }
+
+  /** Replaces the layer `to` with `from`, scaled to fit. */
+  function copyInto(to, from) {
+    to.ctx.globalCompositeOperation = 'copy';
+    to.ctx.globalAlpha = 1;
+    const {width, height} = to.canvas;
+    to.ctx.drawImage(from, 0, 0, from.width, from.height, 0, 0, width, height);
   }
 
   /** Adds `source` into `ctx` at `gain` times its brightness. */
@@ -266,7 +275,7 @@ const MatrixV1 = (() => {
       this.atlas = new Atlas({
         doc: this.doc, chars: bag.unique, cellW, cellH, scale, mirror: settings.mirror,
       });
-      this.tileOf = Uint16Array.from(bag.bag, char => this.atlas.index.get(char));
+      this.tileOf = bag.tiles;
       this.dx = Int32Array.from({length: cols}, (_, c) =>
         Math.round((c + 0.5) * cellW * scale - this.atlas.tileW / 2));
       this.dy = Int32Array.from({length: rows}, (_, r) =>
@@ -280,8 +289,9 @@ const MatrixV1 = (() => {
       if (!this.glowing) return;
       for (let k = 1; k <= this.glow.levels; k++) {
         this.mips[k] = this.layer(k);
-        if (k >= 2) this.sums[k] = this.layer(k);
-        if (k >= 2) this.glares[k] = this.layer(k);
+        if (k < 2) continue;
+        this.sums[k] = this.layer(k);
+        this.glares[k] = this.layer(k);
       }
     }
 
@@ -332,15 +342,9 @@ const MatrixV1 = (() => {
       if (!glowing) return;
 
       const {levels, clear, bloom, glare} = this.glow;
-      const copy = (to, from) => {
-        to.ctx.globalCompositeOperation = 'copy';
-        to.ctx.globalAlpha = 1;
-        const {width, height} = to.canvas;
-        to.ctx.drawImage(from, 0, 0, from.width, from.height, 0, 0, width, height);
-      };
       for (let k = 1; k <= levels; k++) {
-        copy(this.mips[k], k === 1 ? this.canvas : this.mips[k - 1].canvas);
-        if (k >= 3) copy(this.glares[k], this.glares[k - 1].canvas);
+        copyInto(this.mips[k], k === 1 ? this.canvas : this.mips[k - 1].canvas);
+        if (k >= 3) copyInto(this.glares[k], this.glares[k - 1].canvas);
       }
       // Walk back up, adding each level's share to the enlarged level below it.
       for (let k = levels; k >= 2; k--) {
@@ -531,7 +535,7 @@ void main() {
       const atlas = new Atlas({
         doc: this.doc, chars: bag.unique, cellW, cellH, scale, mirror: settings.mirror,
       });
-      this.tileOf = Uint16Array.from(bag.bag, char => atlas.index.get(char));
+      this.tileOf = bag.tiles;
       gl.bindTexture(gl.TEXTURE_2D, this.atlasTexture);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, atlas.canvas);
       gl.generateMipmap(gl.TEXTURE_2D);
@@ -570,8 +574,9 @@ void main() {
       if (!this.glowing) return;
       for (let k = 1; k <= this.glow.levels; k++) {
         this.mips[k] = this.layer(k);
-        if (k >= 2) this.sums[k] = this.layer(k);
-        if (k >= 2) this.glares[k] = this.layer(k);
+        if (k < 2) continue;
+        this.sums[k] = this.layer(k);
+        this.glares[k] = this.layer(k);
       }
     }
 

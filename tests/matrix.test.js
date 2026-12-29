@@ -169,9 +169,10 @@ test('settings fall back to the defaults unless valid', () => {
 });
 
 test('the bag mixes Latin with other scripts, katakana most of all', () => {
-  const {bag, unique} = buildBag();
+  const {bag, unique, tiles} = buildBag();
   assert.equal(new Set(unique).size, unique.length);
   assert.deepEqual([...new Set(bag)], unique);
+  assert.deepEqual([...tiles].map(id => unique[id]), bag);
   const share = test => bag.filter(char => test.test(char)).length / bag.length;
   const shares = {
     latin: share(/[A-Z]/), digits: share(/[0-9\-><=*|":+]/), kana: share(/[ｦ-ﾝ]/),
