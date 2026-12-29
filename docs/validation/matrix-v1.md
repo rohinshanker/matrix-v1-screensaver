@@ -114,6 +114,10 @@ look.
 - Never post a distributed notification. A posted `com.apple.screensaver.*` or
   unlock name reaches every saver on the Mac. The host calls the view's handler
   directly instead.
+- Run one WebKit host at a time. Two at once slow each other and can fail a
+  page load or a frame rate. When several sessions share the Mac, wrap each
+  `make test`, `make measure` and `build/check` run in the shared lock:
+  `lockf -t 1800 /tmp/matrix-v1-heavy.lock <command>`.
 - The test subclass replaces four things the view reads from its
   surroundings: the age of the last input, the settings store (kept in memory),
   the display key and visibility. The real saver's settings are never read or
@@ -286,31 +290,64 @@ says nothing about GPU power. Each command the sampler runs has 10 s, the host
 holds its copies long enough for the slowest one, and a host that hangs is
 killed after 71 s.
 
+To compare two builds, alternate them and give both the same check host:
+`python3 -B tests/measure.py arm64 <check host> <saver bundle> <glyph size>
+<glow> <speed> [none|one]`, each run under the shared lock. Discard and repeat
+a run whose drawing copies fall short of the speed setting's frames a second
+when the others at that look hold it: something else had the CPU.
+
 Reference figures for eight copies on the arm64 slice of an M1-generation Apple silicon Mac,
-2026-12-28, while it ran other work. Treat differences under a
-tenth of a core as noise. Four copies (two per display size) read 0.40 cores
-and 740 MB at the former 34 pt default with five character sets:
+2026-12-28, while it ran other work (load average 6 to 8 at each
+start). "2D" is version 1.0, which drew every copy on a 2D canvas. "WebGL2" is
+version 1.1 with every copy drawing, and "one visible" is 1.1 with one visible
+copy on each display and five yielding (`VISIBLE=one`). The builds alternated,
+three runs each; GPU busy is the IO registry's "Device Utilization %" for the
+whole Mac during the run. Treat differences under a tenth of a core as noise.
 
-| Glyph size, glow, speed | CPU cores | Memory | Frames a second |
+| Glyph size, glow, speed | Build | CPU cores | Memory | GPU busy | Processes |
+| --- | --- | --- | --- | --- | --- |
+| 8 pt, 100%, 100% (default) | 2D | 2.30 to 2.41 | 1.48 to 1.51 GB | 58 to 68% | 11 |
+| | WebGL2 | 0.21 to 0.25 | 1.44 to 1.45 GB | 16 to 18% | 11 |
+| | one visible | 0.08 to 0.13 | 0.63 GB | 7 to 9% | 6 |
+| 34 pt, 100%, 100% | 2D | 0.51 to 0.52 | 1.50 GB | 34 to 39% | 11 |
+| | WebGL2 | 0.20 to 0.24 | 1.52 to 1.53 GB | 15% | 11 |
+| | one visible | 0.09 to 0.14 | 0.66 to 0.67 GB | 8 to 9% | 6 |
+
+The 2D figures at 8 pt are six runs: three through the check host of that
+build and three through the 1.1 check host, which agreed. One 34 pt 2D run was
+discarded and repeated: the load average reached 26 and its copies drew 7.7
+frames a second.
+
+Single runs at other looks, every copy drawing:
+
+| Glyph size, glow, speed | 2D: CPU cores, memory | WebGL2: CPU cores, memory | Frames a second |
 | --- | --- | --- | --- |
-| 34 pt, 100%, 100% (former default) | 0.58 | 1.4 GB | 10 |
-| 34 pt, 0%, 100% | 0.47 | 1.2 GB | 10 |
-| 20 pt, 100%, 100% | 0.75 | 1.6 GB | 10 |
-| 12 pt, 100%, 100% | 1.24 | 1.4 GB | 10 |
-| 8 pt, 100%, 100% | 2.31 | 1.4 GB | 10 |
-| 34 pt, 100%, 300% | 1.40 | 1.4 GB | 30 |
-| 8 pt, 150%, 300% | 3.18 | 1.4 GB | 10 to 14 of 30 |
+| 34 pt, 0%, 100% | 0.29, 1.36 GB | 0.16, 1.37 GB | 10 |
+| 20 pt, 100%, 100% | 0.68, 1.45 GB | 0.21, 1.47 GB | 10 |
+| 12 pt, 100%, 100% | 1.32, 1.46 GB | 0.21, 1.45 GB | 10 |
+| 34 pt, 100%, 300% | 1.49, 1.50 GB | 0.50, 1.55 GB | 30 |
+| 8 pt, 150%, 300% | 3.40, 1.49 GB | 0.61, 1.44 GB | 2D 9 to 14 of 30; WebGL2 30 |
 
-These reference figures predate the nine-set atlas and 8 pt default; none
-has been remeasured for that change.
+With WebGL2 the CPU cost is about 0.2 cores at 100% speed whatever the glyph
+size, and it follows the speed. The 2D renderer redraws one image per lit
+glyph, so its cost follows the number of glyphs times the speed, and at the
+smallest glyphs and top speed it misses two frames in three.
 
-Every lit glyph is redrawn each frame, so the cost follows the number of
-glyphs times the speed. When a frame is still being drawn the next one is
-skipped, which bounds the worst case at about one core per copy. A preview
-draws the grid of its full screen, so small glyphs cost more there too while
-Screen Saver settings are open; that cost has not been measured. For
-comparison, the GitHub Matrix saver's own `make memory` reported 374 MB for two
-copies on the same day.
+WebGL2 does not lower memory: each copy still has its own WebContent process
+and canvas buffers, and the totals stay within 4% of the 2D build's. Memory
+falls only when hidden copies give up their pages, by about 160 MB a copy.
+Whether the real host's hidden copies report themselves hidden has not been
+established (see "Hidden copies"); if they all report the same, the WebGL2
+rows apply.
+
+CPU time leaves out WindowServer and the work done on the GPU itself. The
+offscreen host is not the real saver host, and builder and measurement ran
+under one account, so these are local reproductions. When a frame is still
+being drawn the next one is skipped, which bounds the worst case at about one
+core per copy. A preview draws the grid of its full screen; its cost while
+Screen Saver settings are open has not been measured. For comparison, the
+GitHub Matrix saver's own `make memory` reported 374 MB for two copies on the
+same day.
 
 ## Install, update and remove
 

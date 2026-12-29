@@ -65,10 +65,13 @@ make dist      # build and check the two release zips in build/dist
 
 [docs/validation/matrix-v1.md](docs/validation/matrix-v1.md) covers what the
 checks establish, how to measure CPU and memory, and what to confirm by hand.
+macOS runs several copies of a saver at once; eight at the defaults measured
+about 0.2 CPU cores and 1.4 GB on an M1-generation Apple silicon Mac, in the test host.
 
 ## Layout
 
-- `page/` is the animation: a canvas page the saver loads from its bundle.
+- `page/` is the animation: a page the saver loads from its bundle and draws
+  with WebGL2, or on a 2D canvas where WebGL2 is missing.
 - `src/` is the native view that hosts the page, and the options sheet.
 - `preview/` is the browser preview published with GitHub Pages.
 - `tests/` holds the page tests, the offscreen host that loads the built saver,
