@@ -1,0 +1,121 @@
+name: Windows screen saver
+
+on:
+  push:
+    branches: [main, feature/windows-savers]
+    paths: &windows-paths
+      - '.github/workflows/windows.yml'
+      - 'go.mod'
+      - 'go.sum'
+      - 'page/**'
+      - 'windows/**'
+      - 'tests/**'
+      - 'preview/**'
+  pull_request:
+    paths: *windows-paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and validate both archives
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.1'
+          cache-dependency-path: go.sum
+      - name: Test renderer and build Windows packages
+        run: |
+          node --test tests/matrix.test.js tests/preview.test.js
+          python3 -B windows/build.py
+          python3 -B tests/test_windows_dist.py
+          cd build/windows
+          sha256sum *.zip */windows.test.exe > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows-checks
+          path: |
+            build/windows/*.zip
+            build/windows/*/windows.test.exe
+            build/windows/SHA256SUMS
+          if-no-files-found: error
+          compression-level: 1
+          retention-days: 7
+
+  windows:
+    name: ${{ matrix.title }}
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { title: Native x64, os: windows-2025, host: X64, target: x64 }
+          - { title: Native ARM64, os: windows-11-arm, host: ARM64, target: arm64 }
+          - { title: x64 on ARM64, os: windows-11-arm, host: ARM64, target: x64 }
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: windows-checks
+      - name: Check architecture and package integrity
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          EXPECTED_HOST: ${{ matrix.host }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ARCH -ne $env:EXPECTED_HOST) { throw "Wrong runner: $env:RUNNER_ARCH" }
+          $sums = @{}
+          foreach ($line in Get-Content SHA256SUMS) {
+            $hash, $file = $line -split '  ', 2
+            $sums[$file] = $hash
+          }
+          foreach ($file in @("$env:TARGET/windows.test.exe", "Matrix-v1-windows-$env:TARGET.zip")) {
+            if ((Get-FileHash -LiteralPath $file).Hash -ne $sums[$file]) { throw "Hash mismatch: $file" }
+          }
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, BuildNumber, OSArchitecture
+      - name: Ensure the Microsoft WebView2 Runtime is installed
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $client = 'Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          foreach ($root in @('HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\Software')) {
+            $version = (Get-ItemProperty "$root\$client" -ErrorAction SilentlyContinue).pv
+            if ($version -and $version -ne '0.0.0.0') { Write-Host "WebView2 $version"; return }
+          }
+          $installer = Join-Path $env:RUNNER_TEMP 'MicrosoftEdgeWebview2Setup.exe'
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $installer
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|, )O=Microsoft Corporation(,|$)') {
+            throw 'WebView2 installer signature verification failed'
+          }
+          $install = Start-Process $installer -ArgumentList '/silent','/install' -Wait -PassThru
+          if ($install.ExitCode) { throw "WebView2 installation failed: $($install.ExitCode)" }
+      - name: Run native tests and packaged desktop checks
+        shell: pwsh
+        env:
+          MATRIX_WINDOWS_SMOKE: '1'
+          MATRIX_WINDOWS_HOST: ${{ matrix.host }}
+          MATRIX_WINDOWS_ZIP: Matrix-v1-windows-${{ matrix.target }}.zip
+          TARGET: ${{ matrix.target }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $output = & ".\$env:TARGET\windows.test.exe" -test.v -test.timeout=180s 2>&1 | Tee-Object -Variable lines
+          $exitCode = $LASTEXITCODE
+          $output | Out-Host
+          if ($exitCode -ne 0 -or $lines -match '^\s*--- SKIP:') { throw 'A Windows check failed or was skipped' }
+          foreach ($test in @('TestHostWindowsABILayout', 'TestWebView2Settings', 'TestPackagedSaver')) {
+            if (!($lines -match "^--- PASS: $test ")) { throw "No successful result for $test" }
+          }
