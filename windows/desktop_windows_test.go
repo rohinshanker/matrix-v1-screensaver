@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -28,6 +29,9 @@ func TestPackagedSaver(t *testing.T) {
 	architectures := map[string]uint16{"X64": pe.IMAGE_FILE_MACHINE_AMD64, "ARM64": pe.IMAGE_FILE_MACHINE_ARM64}
 	expect := architectures[os.Getenv("MATRIX_WINDOWS_HOST")]
 	target := map[string]uint16{"amd64": pe.IMAGE_FILE_MACHINE_AMD64, "arm64": pe.IMAGE_FILE_MACHINE_ARM64}[runtime.GOARCH]
+	if architectures[strings.ToUpper(os.Getenv("MATRIX_WINDOWS_TARGET"))] != target || target == 0 {
+		t.Fatalf("expected %q test binary, got %s", os.Getenv("MATRIX_WINDOWS_TARGET"), runtime.GOARCH)
+	}
 	var emulated, native uint16
 	if err := windows.IsWow64Process2(windows.CurrentProcess(), &emulated, &native); err != nil || expect == 0 || native != expect || target == 0 {
 		t.Fatalf("unexpected Windows architecture: native=%#x emulated=%#x want=%#x error=%v", native, emulated, expect, err)
@@ -58,6 +62,9 @@ func TestPackagedSaver(t *testing.T) {
 	}
 	t.Logf("Desktop session %d", session)
 	checkDesktop(t, saver)
+	if os.Getenv("MATRIX_WINDOWS_INSTALL") == "1" {
+		t.Run("installation", func(t *testing.T) { testShellInstall(t, saver) })
+	}
 }
 
 func unpackSaver(t *testing.T, archive string, machine uint16) string {
@@ -133,7 +140,7 @@ func launchSaver(t *testing.T, path string, args ...string) *runningSaver {
 
 func (s *runningSaver) wait(t *testing.T, what string, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(25 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-s.done:
@@ -240,6 +247,7 @@ func checkDesktop(t *testing.T, saver string) {
 			if bounds != monitor.Monitor || bounds.width() <= 0 {
 				t.Fatalf("show bounds %+v, monitor %+v", bounds, monitor.Monitor)
 			}
+			hostForeground.Call(window)
 			show.motion(t, window)
 			// Never send simulated input to another application.
 			active, _, _ := hostUser32.NewProc("GetForegroundWindow").Call()
@@ -284,7 +292,7 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 		}
 		next = time.Now().Add(200 * time.Millisecond)
 		attempt++
-		frame := sampleRain(t, hwnd)
+		frame := sampleRain(t, hwnd, attempt > 6)
 		count, delta := 0, 0
 		for i, pixel := range frame {
 			r, g, b := int(pixel>>16&255), int(pixel>>8&255), int(pixel&255)
@@ -304,7 +312,9 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 			}
 			active, _, _ := hostUser32.NewProc("GetForegroundWindow").Call()
 			root, _, _ := hostUser32.NewProc("GetAncestor").Call(hwnd, 2)
-			t.Logf("Sample %d: nonblack=%d green=%d changed=%d foreground=%t", attempt, nonblack, count, delta, active == root)
+			var class [100]uint16
+			windows.GetClassName(windows.HWND(active), &class[0], int32(len(class)))
+			t.Logf("Sample %d: nonblack=%d green=%d changed=%d foreground=%t, class=%s", attempt, nonblack, count, delta, active == root, windows.UTF16ToString(class[:]))
 		}
 		if count < 20 {
 			return false
@@ -314,7 +324,7 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 	})
 }
 
-func sampleRain(t *testing.T, hwnd uintptr) []uint32 {
+func sampleRain(t *testing.T, hwnd uintptr, printWindow bool) []uint32 {
 	t.Helper()
 	const w, h = 160, 100
 	var bounds hostRect
@@ -344,7 +354,13 @@ func sampleRain(t *testing.T, hwnd uintptr) []uint32 {
 	if old == 0 {
 		t.Fatal(err)
 	}
-	ok, _, err = gdi.NewProc("BitBlt").Call(dc, 0, 0, w, h, screen, uintptr(x), uintptr(y), 0x40cc0020) // SRCCOPY | CAPTUREBLT, including layered WebView windows.
+	if printWindow {
+		// Ask the compositor for this window when a hosted desktop is occluded.
+		gdi.NewProc("SetViewportOrgEx").Call(dc, uintptr(bounds.Left-x), uintptr(bounds.Top-y), 0)
+		ok, _, err = hostUser32.NewProc("PrintWindow").Call(hwnd, dc, 2) // PW_RENDERFULLCONTENT
+	} else {
+		ok, _, err = gdi.NewProc("BitBlt").Call(dc, 0, 0, w, h, screen, uintptr(x), uintptr(y), 0x40cc0020)
+	}
 	selectObject.Call(dc, old)
 	if ok == 0 {
 		t.Fatalf("copy rain pixels: %v", err)

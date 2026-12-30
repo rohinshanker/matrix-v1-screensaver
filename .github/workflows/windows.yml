@@ -26,7 +26,7 @@ jobs:
   build:
     name: Build and validate both archives
     runs-on: ubuntu-latest
-    timeout-minutes: 6
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,7 +57,7 @@ jobs:
     name: ${{ matrix.title }}
     needs: build
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 6
+    timeout-minutes: 8
     strategy:
       fail-fast: false
       matrix:
@@ -107,14 +107,16 @@ jobs:
         shell: pwsh
         env:
           MATRIX_WINDOWS_SMOKE: '1'
+          MATRIX_WINDOWS_INSTALL: '1'
+          MATRIX_WINDOWS_TARGET: ${{ matrix.target }}
           MATRIX_WINDOWS_HOST: ${{ matrix.host }}
           MATRIX_WINDOWS_ZIP: Matrix-v1-windows-${{ matrix.target }}.zip
           TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = 'Stop'
-          & ".\$env:TARGET\windows.test.exe" '-test.v' '-test.timeout=180s' 2>&1 | Tee-Object -Variable lines
+          & ".\$env:TARGET\windows.test.exe" '-test.v' '-test.timeout=360s' 2>&1 | Tee-Object -Variable lines
           $exitCode = $LASTEXITCODE
           if ($exitCode -ne 0 -or $lines -match '^\s*--- SKIP:') { throw 'A Windows check failed or was skipped' }
-          foreach ($test in @('TestHostWindowsABILayout', 'TestWebView2Settings', 'TestPackagedSaver')) {
-            if (!($lines -match "^--- PASS: $test ")) { throw "No successful result for $test" }
+          foreach ($test in @('TestHostWindowsABILayout', 'TestWebView2Settings', 'TestPackagedSaver', 'TestPackagedSaver/installation')) {
+            if (!($lines -match "^\s*--- PASS: $test ")) { throw "No successful result for $test" }
           }
