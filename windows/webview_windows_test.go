@@ -16,18 +16,8 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Exercise the real settings document and production save/cancel bridge. One
-// private WebView2 controller serves all sweeps and reloads; no OS input is sent.
-func TestWebView2Settings(t *testing.T) {
-	if os.Getenv("MATRIX_WINDOWS_SMOKE") != "1" {
-		t.Skip("requires a Windows desktop with the WebView2 Runtime")
-	}
-	// Fail without opening the production error dialog when the runtime is absent.
-	version, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
-	if err != nil || version == "" {
-		t.Fatalf("WebView2 Runtime required: version=%q error=%v", version, err)
-	}
-	t.Setenv("AppData", t.TempDir())
+func testWebCache(t *testing.T) string {
+	t.Helper()
 	// WebView2 may retain profile locks briefly after its controller closes.
 	cache, err := os.MkdirTemp("", "matrix-webview-test-")
 	if err != nil {
@@ -47,7 +37,22 @@ func TestWebView2Settings(t *testing.T) {
 			time.Sleep(100 * time.Millisecond)
 		}
 	})
-	t.Setenv("LocalAppData", cache)
+	return cache
+}
+
+// Exercise the real settings document and production save/cancel bridge. One
+// private WebView2 controller serves all sweeps and reloads; no OS input is sent.
+func TestWebView2Settings(t *testing.T) {
+	if os.Getenv("MATRIX_WINDOWS_SMOKE") != "1" {
+		t.Skip("requires a Windows desktop with the WebView2 Runtime")
+	}
+	// Fail without opening the production error dialog when the runtime is absent.
+	version, err := webviewloader.GetAvailableCoreWebView2BrowserVersionString("")
+	if err != nil || version == "" {
+		t.Fatalf("WebView2 Runtime required: version=%q error=%v", version, err)
+	}
+	t.Setenv("AppData", t.TempDir())
+	t.Setenv("LocalAppData", testWebCache(t))
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	if err := windows.CoInitializeEx(0, windows.COINIT_APARTMENTTHREADED); err != nil && err != windows.Errno(1) {

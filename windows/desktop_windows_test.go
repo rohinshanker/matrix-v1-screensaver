@@ -5,6 +5,7 @@ import (
 	"context"
 	"debug/pe"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -12,6 +13,7 @@ import (
 	"runtime"
 	"testing"
 	"time"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -42,6 +44,15 @@ func TestPackagedSaver(t *testing.T) {
 			t.Fatalf("%s: want usage error 2, got %v", arg, err)
 		}
 	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	setDisplayScaling()
+	t.Setenv("AppData", t.TempDir())
+	t.Setenv("LocalAppData", testWebCache(t))
+	if err := saveSettings(defaultSettings()); err != nil {
+		t.Fatal(err)
+	}
+	checkDesktop(t, saver)
 }
 
 func unpackSaver(t *testing.T, archive string, machine uint16) string {
@@ -73,4 +84,247 @@ func unpackSaver(t *testing.T, archive string, machine uint16) string {
 		t.Fatalf("unexpected executable %#x, want %#x", exe.Machine, machine)
 	}
 	return path
+}
+
+// The test owns the preview parent. Its UI thread must continue dispatching
+// messages while the other process creates, resizes and destroys its child.
+func pumpDesktop() {
+	var msg hostMessage
+	peek := hostUser32.NewProc("PeekMessageW")
+	for {
+		ok, _, _ := peek.Call(uintptr(unsafe.Pointer(&msg)), 0, 0, 0, 1)
+		if ok == 0 {
+			break
+		}
+		hostTranslateMessage.Call(uintptr(unsafe.Pointer(&msg)))
+		hostDispatchMessage.Call(uintptr(unsafe.Pointer(&msg)))
+	}
+	time.Sleep(30 * time.Millisecond)
+}
+
+type runningSaver struct {
+	cmd  *exec.Cmd
+	done chan struct{}
+}
+
+func launchSaver(t *testing.T, path string, args ...string) *runningSaver {
+	t.Helper()
+	s := &runningSaver{exec.Command(path, args...), make(chan struct{})}
+	if err := s.cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = s.cmd.Wait(); close(s.done) }()
+	t.Cleanup(func() {
+		select {
+		case <-s.done:
+			return
+		default:
+		}
+		_ = s.cmd.Process.Kill()
+		<-s.done
+	})
+	return s
+}
+
+func (s *runningSaver) wait(t *testing.T, what string, ready func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(25 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-s.done:
+			t.Fatalf("%v exited before %s: %v", s.cmd.Args[1:], what, s.cmd.ProcessState)
+		default:
+		}
+		if ready() {
+			return
+		}
+		pumpDesktop()
+	}
+	t.Fatalf("%v timed out waiting for %s", s.cmd.Args[1:], what)
+}
+
+func (s *runningSaver) exited(t *testing.T) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case <-s.done:
+			if !s.cmd.ProcessState.Success() {
+				t.Fatalf("%v: %v", s.cmd.Args[1:], s.cmd.ProcessState)
+			}
+			return
+		default:
+			pumpDesktop()
+		}
+	}
+	t.Fatalf("%v did not exit", s.cmd.Args[1:])
+}
+
+func (s *runningSaver) window(t *testing.T, parent uintptr, name string) uintptr {
+	t.Helper()
+	class, _ := windows.UTF16PtrFromString(name)
+	var hwnd uintptr
+	find := hostUser32.NewProc("FindWindowExW")
+	s.wait(t, "visible "+name, func() bool {
+		hwnd, _, _ = find.Call(parent, 0, uintptr(unsafe.Pointer(class)), 0)
+		if hwnd == 0 {
+			return false
+		}
+		var pid uint32
+		hostUser32.NewProc("GetWindowThreadProcessId").Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+		visible, _, _ := hostUser32.NewProc("IsWindowVisible").Call(hwnd)
+		return pid == uint32(s.cmd.Process.Pid) && visible != 0
+	})
+	return hwnd
+}
+
+func checkDesktop(t *testing.T, saver string) {
+	config := launchSaver(t, saver, "/c:0")
+	hwnd := config.window(t, 0, "MatrixV1ScreenSaverSettings")
+	second := launchSaver(t, saver, "/c")
+	second.exited(t)
+	hostPostMessage.Call(hwnd, hostWMClose, 0, 0)
+	config.exited(t)
+	t.Log("Configure and duplicate launch passed")
+
+	class, _ := windows.UTF16PtrFromString("STATIC")
+	parent, _, err := hostCreateWindow.Call(8, uintptr(unsafe.Pointer(class)), 0, hostWSPopup|hostWSClipChildren, 35, 35, 240, 150, 0, 0, 0, 0)
+	if parent == 0 {
+		t.Fatal(err)
+	}
+	defer func() {
+		if parent != 0 {
+			hostDestroyWindow.Call(parent)
+		}
+	}()
+	hostShowWindow.Call(parent, 5)
+	preview := launchSaver(t, saver, "/p", fmt.Sprint(parent))
+	child := preview.window(t, parent, "MatrixV1NativeHost")
+	preview.motion(t, child)
+	hostSetWindowPos.Call(parent, 0, 35, 35, 320, 180, hostSWPNoZOrder)
+	preview.wait(t, "preview resize", func() bool {
+		var rect hostRect
+		hostGetClientRect.Call(child, uintptr(unsafe.Pointer(&rect)))
+		return rect.width() == 320 && rect.height() == 180
+	})
+	hostDestroyWindow.Call(parent)
+	parent = 0
+	preview.exited(t)
+	t.Log("Embedded preview animation, resize and parent teardown passed")
+
+	for _, event := range []string{"keyboard", "mouse"} {
+		show := launchSaver(t, saver, "/s")
+		window := show.window(t, 0, "MatrixV1NativeHost")
+		var bounds hostRect
+		var monitor hostMonitorInfo
+		monitor.Size = uint32(unsafe.Sizeof(monitor))
+		screen, _, _ := hostMonitorFromWindow.Call(window, 0)
+		hostGetMonitorInfo.Call(screen, uintptr(unsafe.Pointer(&monitor)))
+		hostUser32.NewProc("GetWindowRect").Call(window, uintptr(unsafe.Pointer(&bounds)))
+		if bounds != monitor.Monitor || bounds.width() <= 0 {
+			t.Fatalf("show bounds %+v, monitor %+v", bounds, monitor.Monitor)
+		}
+		show.motion(t, window)
+		// Never send simulated input to another application.
+		active, _, _ := hostUser32.NewProc("GetForegroundWindow").Call()
+		if active != window {
+			t.Fatalf("saver lost foreground before %s test", event)
+		}
+		sendDesktopInput(t, event)
+		show.exited(t)
+		t.Logf("Full-screen animation and %s dismissal passed", event)
+	}
+}
+
+// Win64 INPUT has an 8-byte header and a union of up to 32 bytes. The first
+// member of KEYBDINPUT is a WORD. The first member of MOUSEINPUT is a LONG.
+func sendDesktopInput(t *testing.T, event string) {
+	type input struct {
+		Kind, Pad uint32
+		Data      [8]uint32
+	}
+	events := []input{{Kind: 1, Data: [8]uint32{0x1b}}, {Kind: 1, Data: [8]uint32{0x1b, 2}}}
+	if event == "mouse" {
+		events = []input{{Data: [8]uint32{20, 10, 0, 1}}}
+	}
+	sent, _, err := hostUser32.NewProc("SendInput").Call(uintptr(len(events)), uintptr(unsafe.Pointer(&events[0])), unsafe.Sizeof(events[0]))
+	if sent != uintptr(len(events)) {
+		t.Fatalf("SendInput %s: %v", event, err)
+	}
+}
+
+// Compare only a small sample inside the visible saver. Keep no screenshots.
+// Looking for changing green pixels rejects black startup frames, window
+// borders, and an uncovered desktop during WebView2 initialization.
+func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
+	t.Helper()
+	var previous []uint32
+	var next time.Time
+	s.wait(t, "two moving green rain frames", func() bool {
+		if time.Now().Before(next) {
+			return false
+		}
+		next = time.Now().Add(200 * time.Millisecond)
+		frame := sampleRain(t, hwnd)
+		count, delta := 0, 0
+		for i, pixel := range frame {
+			r, g, b := int(pixel>>16&255), int(pixel>>8&255), int(pixel&255)
+			if g > r+25 && g > b+25 {
+				count++
+				if previous != nil && pixel != previous[i] {
+					delta++
+				}
+			}
+		}
+		if count < 20 {
+			return false
+		}
+		previous = frame
+		return delta >= 10
+	})
+}
+
+func sampleRain(t *testing.T, hwnd uintptr) []uint32 {
+	t.Helper()
+	const w, h = 160, 100
+	var bounds hostRect
+	ok, _, err := hostUser32.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&bounds)))
+	if ok == 0 || bounds.width() < w || bounds.height() < h {
+		t.Fatalf("cannot sample window %+v: %v", bounds, err)
+	}
+	x, y := bounds.Left+(bounds.width()-w)/2, bounds.Top+(bounds.height()-h)/2
+	gdi := windows.NewLazySystemDLL("gdi32.dll")
+	screen, _, err := hostUser32.NewProc("GetDC").Call(0)
+	if screen == 0 {
+		t.Fatal(err)
+	}
+	defer hostUser32.NewProc("ReleaseDC").Call(0, screen)
+	dc, _, err := gdi.NewProc("CreateCompatibleDC").Call(screen)
+	if dc == 0 {
+		t.Fatal(err)
+	}
+	defer gdi.NewProc("DeleteDC").Call(dc)
+	bmp, _, err := gdi.NewProc("CreateCompatibleBitmap").Call(screen, w, h)
+	if bmp == 0 {
+		t.Fatal(err)
+	}
+	defer gdi.NewProc("DeleteObject").Call(bmp)
+	selectObject := gdi.NewProc("SelectObject")
+	old, _, err := selectObject.Call(dc, bmp)
+	if old == 0 {
+		t.Fatal(err)
+	}
+	ok, _, err = gdi.NewProc("BitBlt").Call(dc, 0, 0, w, h, screen, uintptr(x), uintptr(y), 0x00cc0020)
+	selectObject.Call(dc, old)
+	if ok == 0 {
+		t.Fatalf("copy rain pixels: %v", err)
+	}
+	// BITMAPINFOHEADER: BI_RGB, one plane, 32-bit BGRX.
+	header := [11]uint32{40, w, h, 1 | 32<<16}
+	pixels := make([]uint32, w*h)
+	rows, _, err := gdi.NewProc("GetDIBits").Call(dc, bmp, 0, h, uintptr(unsafe.Pointer(&pixels[0])), uintptr(unsafe.Pointer(&header[0])), 0)
+	if rows != h {
+		t.Fatalf("read %d vertical pixels: %v", rows, err)
+	}
+	return pixels
 }

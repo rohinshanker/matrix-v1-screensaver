@@ -112,9 +112,8 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $output = & ".\$env:TARGET\windows.test.exe" -test.v -test.timeout=180s 2>&1 | Tee-Object -Variable lines
+          & ".\$env:TARGET\windows.test.exe" '-test.v' '-test.timeout=180s' 2>&1 | Tee-Object -Variable lines
           $exitCode = $LASTEXITCODE
-          $output | Out-Host
           if ($exitCode -ne 0 -or $lines -match '^\s*--- SKIP:') { throw 'A Windows check failed or was skipped' }
           foreach ($test in @('TestHostWindowsABILayout', 'TestWebView2Settings', 'TestPackagedSaver')) {
             if (!($lines -match "^--- PASS: $test ")) { throw "No successful result for $test" }
