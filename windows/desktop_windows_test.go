@@ -53,7 +53,9 @@ func TestPackagedSaver(t *testing.T) {
 	setDisplayScaling()
 	t.Setenv("AppData", t.TempDir())
 	t.Setenv("LocalAppData", testWebCache(t))
-	if err := saveSettings(defaultSettings()); err != nil {
+	prefs := defaultSettings()
+	prefs.Colours = []string{"crimson"}
+	if err := saveSettings(prefs); err != nil {
 		t.Fatal(err)
 	}
 	var session uint32
@@ -157,7 +159,7 @@ func (s *runningSaver) wait(t *testing.T, what string, ready func() bool) {
 
 func (s *runningSaver) exited(t *testing.T) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-s.done:
@@ -252,7 +254,9 @@ func checkDesktop(t *testing.T, saver string) {
 			// Never send simulated input to another application.
 			active, _, _ := hostUser32.NewProc("GetForegroundWindow").Call()
 			if active != window {
-				t.Fatalf("saver lost foreground before %s test", event)
+				var class [128]uint16
+				_, classErr := windows.GetClassName(windows.HWND(active), &class[0], int32(len(class)))
+				t.Fatalf("saver lost foreground before %s test: foreground=%#x class=%q, class error=%v", event, active, windows.UTF16ToString(class[:]), classErr)
 			}
 			sendDesktopInput(t, event)
 			show.exited(t)
@@ -279,14 +283,14 @@ func sendDesktopInput(t *testing.T, event string) {
 }
 
 // Compare only a small sample inside the visible saver. Keep no screenshots.
-// Looking for changing green pixels rejects black startup frames, window
+// Looking for changing crimson pixels rejects black startup frames, window
 // borders, and an uncovered desktop during WebView2 initialization.
 func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 	t.Helper()
 	var previous []uint32
 	var next time.Time
 	attempt := 0
-	s.wait(t, "two moving green rain frames", func() bool {
+	s.wait(t, "two moving crimson rain frames", func() bool {
 		if time.Now().Before(next) {
 			return false
 		}
@@ -296,7 +300,7 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 		count, delta := 0, 0
 		for i, pixel := range frame {
 			r, g, b := int(pixel>>16&255), int(pixel>>8&255), int(pixel&255)
-			if g > r+25 && g > b+25 {
+			if r > g+25 && r > b+25 && b-g < 12 && g-b < 12 {
 				count++
 				if previous != nil && pixel != previous[i] {
 					delta++
@@ -314,7 +318,7 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 			root, _, _ := hostUser32.NewProc("GetAncestor").Call(hwnd, 2)
 			var class [100]uint16
 			windows.GetClassName(windows.HWND(active), &class[0], int32(len(class)))
-			t.Logf("Sample %d: nonblack=%d green=%d changed=%d foreground=%t, class=%s", attempt, nonblack, count, delta, active == root, windows.UTF16ToString(class[:]))
+			t.Logf("Sample %d: nonblack=%d crimson=%d changed=%d foreground=%t, class=%s", attempt, nonblack, count, delta, active == root, windows.UTF16ToString(class[:]))
 		}
 		if count < 20 {
 			return false

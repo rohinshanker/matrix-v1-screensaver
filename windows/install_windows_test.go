@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -49,6 +48,10 @@ func testShellInstall(t *testing.T, saver string) {
 		}()
 	}
 
+	expected, err := os.Stat(saver)
+	if err != nil {
+		t.Fatal(err)
+	}
 	verb, _ := windows.UTF16PtrFromString("install")
 	file, _ := windows.UTF16PtrFromString(saver)
 	if err := windows.ShellExecute(0, verb, file, nil, nil, windows.SW_SHOWNORMAL); err != nil {
@@ -57,11 +60,13 @@ func testShellInstall(t *testing.T, saver string) {
 	// Match the preview by its exact executable path, not a window title or
 	// an arbitrary active dialog. Never interact with an unrelated window.
 	var dialog, child uintptr
+	var matches, candidates int
 	findPreview := windows.NewCallback(func(hwnd, unused uintptr) uintptr {
 		var class [64]uint16
 		if _, err := windows.GetClassName(windows.HWND(hwnd), &class[0], int32(len(class))); err != nil || windows.UTF16ToString(class[:]) != "MatrixV1NativeHost" {
 			return 1
 		}
+		candidates++
 		var pid uint32
 		hostUser32.NewProc("GetWindowThreadProcessId").Call(hwnd, uintptr(unsafe.Pointer(&pid)))
 		proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
@@ -71,7 +76,13 @@ func testShellInstall(t *testing.T, saver string) {
 		defer windows.CloseHandle(proc)
 		var path [1024]uint16
 		n := uint32(len(path))
-		if windows.QueryFullProcessImageName(proc, 0, &path[0], &n) == nil && strings.EqualFold(windows.UTF16ToString(path[:]), saver) {
+		if windows.QueryFullProcessImageName(proc, 0, &path[0], &n) == nil {
+			// The shell can expand short aliases such as RUNNER~1.
+			actual, err := os.Stat(windows.UTF16ToString(path[:]))
+			if err != nil || !os.SameFile(expected, actual) {
+				return 1
+			}
+			matches++
 			visible, _, _ := hostUser32.NewProc("IsWindowVisible").Call(hwnd)
 			if visible != 0 {
 				child = hwnd
@@ -94,7 +105,7 @@ func testShellInstall(t *testing.T, saver string) {
 		_ = windows.EnumWindows(findPanel, nil)
 	}
 	if dialog == 0 {
-		t.Fatal("Install did not launch this package in the Control Panel preview")
+		t.Fatalf("Install did not open a visible Control Panel preview, candidates=%d, matching=%d", candidates, matches)
 	}
 	hostPostMessage.Call(dialog, hostWMClose, 0, 0)
 	for time.Now().Before(deadline.Add(5 * time.Second)) {
