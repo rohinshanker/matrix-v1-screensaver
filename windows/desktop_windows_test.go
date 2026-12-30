@@ -142,7 +142,7 @@ func launchSaver(t *testing.T, path string, args ...string) *runningSaver {
 
 func (s *runningSaver) wait(t *testing.T, what string, ready func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(15 * time.Second)
+	deadline := time.Now().Add(25 * time.Second)
 	for time.Now().Before(deadline) {
 		select {
 		case <-s.done:
@@ -220,7 +220,7 @@ func checkDesktop(t *testing.T, saver string) {
 		hostUpdateWindow.Call(parent)
 		preview := launchSaver(t, saver, "/p", fmt.Sprint(parent))
 		child := preview.window(t, parent, "MatrixV1NativeHost")
-		preview.motion(t, child)
+		checkMotion(t, child, false)
 		hostSetWindowPos.Call(parent, 0, 35, 35, 320, 180, hostSWPNoZOrder)
 		preview.wait(t, "preview resize", func() bool {
 			var rect hostRect
@@ -250,7 +250,9 @@ func checkDesktop(t *testing.T, saver string) {
 				t.Fatalf("show bounds %+v, monitor %+v", bounds, monitor.Monitor)
 			}
 			hostForeground.Call(window)
-			show.motion(t, window)
+			checkMotion(t, window, false)
+			// Observe at least five idle polling intervals before sending input.
+			time.Sleep(550 * time.Millisecond)
 			// A saver monitors session activity even when a WebView or the
 			// hosted Windows welcome screen owns keyboard focus.
 			active, _, _ := hostUser32.NewProc("GetForegroundWindow").Call()
@@ -318,45 +320,47 @@ func sendDesktopInput(t *testing.T, event string) {
 	}
 }
 
-// Compare only a small sample inside the visible saver. Keep no screenshots.
-// Looking for changing crimson pixels rejects black startup frames, window
-// borders, and an uncovered desktop during WebView2 initialization.
-func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
+// Explicit launches use the saved crimson preference. A Control Panel
+// preview may inherit the shell's clean profile and render default green.
+func checkMotion(t *testing.T, hwnd uintptr, shellPreview bool) {
 	t.Helper()
 	var previous []uint32
 	var next time.Time
-	attempt := 0
-	s.wait(t, "two moving crimson rain frames", func() bool {
+	var count, delta int
+	deadline := time.Now().Add(25 * time.Second)
+	for time.Now().Before(deadline) {
+		pumpDesktop()
 		if time.Now().Before(next) {
-			return false
+			continue
 		}
 		next = time.Now().Add(200 * time.Millisecond)
-		attempt++
 		frame := sampleRain(t, hwnd)
-		count, delta := 0, 0
+		count, delta = 0, 0
 		for i, pixel := range frame {
 			r, g, b := int(pixel>>16&255), int(pixel>>8&255), int(pixel&255)
-			if r > g+25 && r > b+25 && b-g < 12 && g-b < 12 {
+			crimson := r > g+25 && r > b+25 && b-g < 12 && g-b < 12
+			green := g > r+25 && g > b+25
+			if crimson || (shellPreview && green) {
 				count++
 				if previous != nil && pixel != previous[i] {
 					delta++
 				}
 			}
 		}
-		if attempt == 10 || attempt == 45 {
-			t.Logf("Rain sample %d: crimson=%d changed=%d", attempt, count, delta)
-		}
 		if count < 20 {
-			return false
+			continue
+		}
+		if delta >= 10 {
+			return
 		}
 		previous = frame
-		return delta >= 10
-	})
+	}
+	t.Fatalf("no moving rain in saver window: coloured=%d changed=%d", count, delta)
 }
 
 func sampleRain(t *testing.T, hwnd uintptr) []uint32 {
 	t.Helper()
-	const w, h = 160, 100
+	const w, h = 96, 64 // Fits the Control Panel miniature as well as full screen.
 	var bounds hostRect
 	ok, _, err := hostUser32.NewProc("GetWindowRect").Call(hwnd, uintptr(unsafe.Pointer(&bounds)))
 	if ok == 0 || bounds.width() < w || bounds.height() < h {

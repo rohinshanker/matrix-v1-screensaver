@@ -60,6 +60,7 @@ func testShellInstall(t *testing.T, saver string) {
 	// Match the preview by its exact executable path, not a window title or
 	// an arbitrary active dialog. Never interact with an unrelated window.
 	var dialog, child uintptr
+	var previewProcess windows.Handle
 	var matches, candidates int
 	findPreview := windows.NewCallback(func(hwnd, unused uintptr) uintptr {
 		var class [64]uint16
@@ -69,11 +70,15 @@ func testShellInstall(t *testing.T, saver string) {
 		candidates++
 		var pid uint32
 		hostUser32.NewProc("GetWindowThreadProcessId").Call(hwnd, uintptr(unsafe.Pointer(&pid)))
-		proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+		proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.SYNCHRONIZE, false, pid)
 		if err != nil {
 			return 1
 		}
-		defer windows.CloseHandle(proc)
+		defer func() {
+			if proc != previewProcess {
+				windows.CloseHandle(proc)
+			}
+		}()
 		var path [1024]uint16
 		n := uint32(len(path))
 		if windows.QueryFullProcessImageName(proc, 0, &path[0], &n) == nil {
@@ -85,6 +90,7 @@ func testShellInstall(t *testing.T, saver string) {
 			matches++
 			visible, _, _ := hostUser32.NewProc("IsWindowVisible").Call(hwnd)
 			if visible != 0 {
+				previewProcess = proc
 				child = hwnd
 				return 0
 			}
@@ -107,14 +113,25 @@ func testShellInstall(t *testing.T, saver string) {
 	if dialog == 0 {
 		t.Fatalf("Install did not open a visible Control Panel preview, candidates=%d, matching=%d", candidates, matches)
 	}
-	hostPostMessage.Call(dialog, hostWMClose, 0, 0)
-	for time.Now().Before(deadline.Add(5 * time.Second)) {
-		ok, _, _ := hostIsWindow.Call(child)
-		if ok == 0 {
-			t.Log("Shell Install opened and closed the packaged Control Panel preview")
-			return
+	defer windows.CloseHandle(previewProcess)
+	defer func() {
+		hostPostMessage.Call(dialog, hostWMClose, 0, 0)
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			status, err := windows.WaitForSingleObject(previewProcess, 0)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			panel, _, _ := hostIsWindow.Call(dialog)
+			if panel == 0 && status == windows.WAIT_OBJECT_0 {
+				t.Log("Control Panel and preview process closed")
+				return
+			}
+			pumpDesktop()
 		}
-		pumpDesktop()
-	}
-	t.Fatal("Control Panel preview did not close")
+		t.Error("Control Panel or its preview process did not close")
+	}()
+	checkMotion(t, child, true)
+	t.Log("Shell Install opened an animated Control Panel preview of this package")
 }

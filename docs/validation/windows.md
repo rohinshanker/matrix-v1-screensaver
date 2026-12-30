@@ -51,9 +51,9 @@ Windows keeps WWAHost in front, the tests require Windows to record session
 input and the saver to exit. They do not assert foreground focus there.
 
 The disposable runners also invoke the Windows **Install** verb. The check
-requires a visible Control Panel preview of the same executable and closes
-the dialog without applying a permanent selection. It restores the previous
-user settings. These checks do not wait for the system idle timeout.
+requires an animated Control Panel preview of the same executable. It closes
+the dialog without applying a permanent selection and waits for the preview
+process to exit before restoring the previous user settings. These checks do not wait for the system idle timeout.
 
 To verify a release download, put the ZIPs and `SHA256SUMS.txt` from the
 same release together and run `shasum -a 256 -c SHA256SUMS.txt`. On Windows
