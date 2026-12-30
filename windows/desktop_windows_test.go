@@ -52,6 +52,11 @@ func TestPackagedSaver(t *testing.T) {
 	if err := saveSettings(defaultSettings()); err != nil {
 		t.Fatal(err)
 	}
+	var session uint32
+	if err := windows.ProcessIdToSessionId(uint32(os.Getpid()), &session); err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("Desktop session %d", session)
 	checkDesktop(t, saver)
 }
 
@@ -187,52 +192,64 @@ func checkDesktop(t *testing.T, saver string) {
 	config.exited(t)
 	t.Log("Configure and duplicate launch passed")
 
-	class, _ := windows.UTF16PtrFromString("STATIC")
-	parent, _, err := hostCreateWindow.Call(8, uintptr(unsafe.Pointer(class)), 0, hostWSPopup|hostWSClipChildren, 35, 35, 240, 150, 0, 0, 0, 0)
-	if parent == 0 {
-		t.Fatal(err)
-	}
-	defer func() {
-		if parent != 0 {
-			hostDestroyWindow.Call(parent)
+	t.Run("preview", func(t *testing.T) {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		setDisplayScaling()
+		class, _ := windows.UTF16PtrFromString("STATIC")
+		parent, _, err := hostCreateWindow.Call(8, uintptr(unsafe.Pointer(class)), 0, hostWSPopup|hostWSClipChildren, 140, 160, 240, 150, 0, 0, 0, 0)
+		if parent == 0 {
+			t.Fatal(err)
 		}
-	}()
-	hostShowWindow.Call(parent, 5)
-	preview := launchSaver(t, saver, "/p", fmt.Sprint(parent))
-	child := preview.window(t, parent, "MatrixV1NativeHost")
-	preview.motion(t, child)
-	hostSetWindowPos.Call(parent, 0, 35, 35, 320, 180, hostSWPNoZOrder)
-	preview.wait(t, "preview resize", func() bool {
-		var rect hostRect
-		hostGetClientRect.Call(child, uintptr(unsafe.Pointer(&rect)))
-		return rect.width() == 320 && rect.height() == 180
+		defer func() {
+			if parent != 0 {
+				hostDestroyWindow.Call(parent)
+			}
+		}()
+		hostShowWindow.Call(parent, 5)
+		hostForeground.Call(parent)
+		hostUpdateWindow.Call(parent)
+		preview := launchSaver(t, saver, "/p", fmt.Sprint(parent))
+		child := preview.window(t, parent, "MatrixV1NativeHost")
+		preview.motion(t, child)
+		hostSetWindowPos.Call(parent, 0, 35, 35, 320, 180, hostSWPNoZOrder)
+		preview.wait(t, "preview resize", func() bool {
+			var rect hostRect
+			hostGetClientRect.Call(child, uintptr(unsafe.Pointer(&rect)))
+			return rect.width() == 320 && rect.height() == 180
+		})
+		hostDestroyWindow.Call(parent)
+		parent = 0
+		preview.exited(t)
+		t.Log("Embedded preview animation, resize and parent teardown passed")
 	})
-	hostDestroyWindow.Call(parent)
-	parent = 0
-	preview.exited(t)
-	t.Log("Embedded preview animation, resize and parent teardown passed")
 
 	for _, event := range []string{"keyboard", "mouse"} {
-		show := launchSaver(t, saver, "/s")
-		window := show.window(t, 0, "MatrixV1NativeHost")
-		var bounds hostRect
-		var monitor hostMonitorInfo
-		monitor.Size = uint32(unsafe.Sizeof(monitor))
-		screen, _, _ := hostMonitorFromWindow.Call(window, 0)
-		hostGetMonitorInfo.Call(screen, uintptr(unsafe.Pointer(&monitor)))
-		hostUser32.NewProc("GetWindowRect").Call(window, uintptr(unsafe.Pointer(&bounds)))
-		if bounds != monitor.Monitor || bounds.width() <= 0 {
-			t.Fatalf("show bounds %+v, monitor %+v", bounds, monitor.Monitor)
-		}
-		show.motion(t, window)
-		// Never send simulated input to another application.
-		active, _, _ := hostUser32.NewProc("GetForegroundWindow").Call()
-		if active != window {
-			t.Fatalf("saver lost foreground before %s test", event)
-		}
-		sendDesktopInput(t, event)
-		show.exited(t)
-		t.Logf("Full-screen animation and %s dismissal passed", event)
+		t.Run(event, func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
+			setDisplayScaling()
+			show := launchSaver(t, saver, "/s")
+			window := show.window(t, 0, "MatrixV1NativeHost")
+			var bounds hostRect
+			var monitor hostMonitorInfo
+			monitor.Size = uint32(unsafe.Sizeof(monitor))
+			screen, _, _ := hostMonitorFromWindow.Call(window, 0)
+			hostGetMonitorInfo.Call(screen, uintptr(unsafe.Pointer(&monitor)))
+			hostUser32.NewProc("GetWindowRect").Call(window, uintptr(unsafe.Pointer(&bounds)))
+			if bounds != monitor.Monitor || bounds.width() <= 0 {
+				t.Fatalf("show bounds %+v, monitor %+v", bounds, monitor.Monitor)
+			}
+			show.motion(t, window)
+			// Never send simulated input to another application.
+			active, _, _ := hostUser32.NewProc("GetForegroundWindow").Call()
+			if active != window {
+				t.Fatalf("saver lost foreground before %s test", event)
+			}
+			sendDesktopInput(t, event)
+			show.exited(t)
+			t.Logf("Full-screen animation and %s dismissal passed", event)
+		})
 	}
 }
 
@@ -260,11 +277,13 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 	t.Helper()
 	var previous []uint32
 	var next time.Time
+	attempt := 0
 	s.wait(t, "two moving green rain frames", func() bool {
 		if time.Now().Before(next) {
 			return false
 		}
 		next = time.Now().Add(200 * time.Millisecond)
+		attempt++
 		frame := sampleRain(t, hwnd)
 		count, delta := 0, 0
 		for i, pixel := range frame {
@@ -275,6 +294,17 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 					delta++
 				}
 			}
+		}
+		if attempt == 10 || attempt == 45 {
+			nonblack := 0
+			for _, v := range frame {
+				if v&0xffffff != 0 {
+					nonblack++
+				}
+			}
+			active, _, _ := hostUser32.NewProc("GetForegroundWindow").Call()
+			root, _, _ := hostUser32.NewProc("GetAncestor").Call(hwnd, 2)
+			t.Logf("Sample %d: nonblack=%d green=%d changed=%d foreground=%t", attempt, nonblack, count, delta, active == root)
 		}
 		if count < 20 {
 			return false
@@ -314,7 +344,7 @@ func sampleRain(t *testing.T, hwnd uintptr) []uint32 {
 	if old == 0 {
 		t.Fatal(err)
 	}
-	ok, _, err = gdi.NewProc("BitBlt").Call(dc, 0, 0, w, h, screen, uintptr(x), uintptr(y), 0x00cc0020)
+	ok, _, err = gdi.NewProc("BitBlt").Call(dc, 0, 0, w, h, screen, uintptr(x), uintptr(y), 0x40cc0020) // SRCCOPY | CAPTUREBLT, including layered WebView windows.
 	selectObject.Call(dc, old)
 	if ok == 0 {
 		t.Fatalf("copy rain pixels: %v", err)
