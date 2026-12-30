@@ -256,7 +256,17 @@ func checkDesktop(t *testing.T, saver string) {
 			if active != window {
 				var class [128]uint16
 				_, classErr := windows.GetClassName(windows.HWND(active), &class[0], int32(len(class)))
-				t.Fatalf("saver lost foreground before %s test: foreground=%#x class=%q, class error=%v", event, active, windows.UTF16ToString(class[:]), classErr)
+				var pid uint32
+				hostUser32.NewProc("GetWindowThreadProcessId").Call(active, uintptr(unsafe.Pointer(&pid)))
+				var path [1024]uint16
+				if os.Getenv("RUNNER_ENVIRONMENT") == "github-hosted" {
+					if proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid); err == nil {
+						n := uint32(len(path))
+						windows.QueryFullProcessImageName(proc, 0, &path[0], &n)
+						windows.CloseHandle(proc)
+					}
+				}
+				t.Fatalf("saver lost foreground before %s test: foreground=%#x class=%q, process=%q class error=%v", event, active, windows.UTF16ToString(class[:]), filepath.Base(windows.UTF16ToString(path[:])), classErr)
 			}
 			sendDesktopInput(t, event)
 			show.exited(t)
