@@ -251,28 +251,47 @@ func checkDesktop(t *testing.T, saver string) {
 			}
 			hostForeground.Call(window)
 			show.motion(t, window)
-			// Never send simulated input to another application.
+			// A saver monitors session activity even when a WebView or the
+			// hosted Windows welcome screen owns keyboard focus.
 			active, _, _ := hostUser32.NewProc("GetForegroundWindow").Call()
 			if active != window {
-				var class [128]uint16
-				_, classErr := windows.GetClassName(windows.HWND(active), &class[0], int32(len(class)))
-				var pid uint32
-				hostUser32.NewProc("GetWindowThreadProcessId").Call(active, uintptr(unsafe.Pointer(&pid)))
-				var path [1024]uint16
-				if os.Getenv("RUNNER_ENVIRONMENT") == "github-hosted" {
-					if proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid); err == nil {
-						n := uint32(len(path))
-						windows.QueryFullProcessImageName(proc, 0, &path[0], &n)
-						windows.CloseHandle(proc)
-					}
+				if !hostedWelcome(active) {
+					t.Fatal("unexpected foreground window before input test")
 				}
-				t.Fatalf("saver lost foreground before %s test: foreground=%#x class=%q, process=%q class error=%v", event, active, windows.UTF16ToString(class[:]), filepath.Base(windows.UTF16ToString(path[:])), classErr)
+				t.Log("Testing session input while WWAHost owns the hosted runner foreground")
+			}
+			before, ok := hostLastInput()
+			if !ok {
+				t.Fatal("cannot read session input time")
 			}
 			sendDesktopInput(t, event)
+			after, ok := hostLastInput()
+			if !ok || before == after {
+				t.Fatalf("no %s input recorded by Windows", event)
+			}
 			show.exited(t)
 			t.Logf("Full-screen animation and %s dismissal passed", event)
 		})
 	}
+}
+
+// Windows 11 Arm hosted runners may keep WWAHost in front of every
+// application. Never allow background input on a developer's desktop.
+func hostedWelcome(hwnd uintptr) bool {
+	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" || os.Getenv("RUNNER_ARCH") != "ARM64" {
+		return false
+	}
+	var pid uint32
+	hostUser32.NewProc("GetWindowThreadProcessId").Call(hwnd, uintptr(unsafe.Pointer(&pid)))
+	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(proc)
+	var path [1024]uint16
+	n := uint32(len(path))
+	return windows.QueryFullProcessImageName(proc, 0, &path[0], &n) == nil &&
+		strings.EqualFold(windows.UTF16ToString(path[:]), filepath.Join(os.Getenv("SystemRoot"), "System32", "WWAHost.exe"))
 }
 
 // Win64 INPUT has an 8-byte header and a union of up to 32 bytes. The first
@@ -282,7 +301,9 @@ func sendDesktopInput(t *testing.T, event string) {
 		Kind, Pad uint32
 		Data      [8]uint32
 	}
-	events := []input{{Kind: 1, Data: [8]uint32{0x1b}}, {Kind: 1, Data: [8]uint32{0x1b, 2}}}
+	// Use a non-text function key and relative motion without buttons.
+	const vkF24 = 0x87
+	events := []input{{Kind: 1, Data: [8]uint32{vkF24}}, {Kind: 1, Data: [8]uint32{vkF24, 2}}}
 	if event == "mouse" {
 		events = []input{{Data: [8]uint32{20, 10, 0, 1}}}
 	}
@@ -306,7 +327,7 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 		}
 		next = time.Now().Add(200 * time.Millisecond)
 		attempt++
-		frame := sampleRain(t, hwnd, attempt > 6)
+		frame := sampleRain(t, hwnd, attempt > 6 || os.Getenv("RUNNER_ARCH") == "ARM64")
 		count, delta := 0, 0
 		for i, pixel := range frame {
 			r, g, b := int(pixel>>16&255), int(pixel>>8&255), int(pixel&255)
