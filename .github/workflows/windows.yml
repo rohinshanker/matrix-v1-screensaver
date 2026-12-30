@@ -117,6 +117,11 @@ jobs:
           & ".\$env:TARGET\windows.test.exe" '-test.v' '-test.timeout=360s' 2>&1 | Tee-Object -Variable lines
           $exitCode = $LASTEXITCODE
           if ($exitCode -ne 0 -or $lines -match '^\s*--- SKIP:') { throw 'A Windows check failed or was skipped' }
-          foreach ($test in @('TestHostWindowsABILayout', 'TestWebView2Settings', 'TestPackagedSaver', 'TestPackagedSaver/installation')) {
+          $required = @(
+            'TestHostWindowsABILayout', 'TestWebView2Settings', 'TestPackagedSaver',
+            'TestPackagedSaver/preview', 'TestPackagedSaver/keyboard',
+            'TestPackagedSaver/mouse', 'TestPackagedSaver/installation'
+          )
+          foreach ($test in $required) {
             if (!($lines -match "^\s*--- PASS: $test ")) { throw "No successful result for $test" }
           }

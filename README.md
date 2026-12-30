@@ -21,17 +21,19 @@ Privacy & Security, "Open Anyway", or clear the download flag yourself:
 xattr -dr com.apple.quarantine ~/Library/Screen\ Savers/Matrix\ v1.saver
 ```
 
-## Windows test builds
+## Windows
 
-The Windows port builds one `Matrix v1.scr` for 64-bit Intel and AMD PCs
-(x64) and another for Windows on Arm (ARM64). Both use the same animation as
-the Mac saver. They require the [WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+- [Matrix v1 for x64](https://github.com/rohinshanker/matrix-v1-screensaver/releases/download/windows-v1.0/Matrix-v1-windows-x64.zip) for 64-bit Intel and AMD PCs
+- [Matrix v1 for ARM64](https://github.com/rohinshanker/matrix-v1-screensaver/releases/download/windows-v1.0/Matrix-v1-windows-arm64.zip) for Windows on Arm
 
-Run `python3 windows/build.py` from the repository root with Python 3.9+ and
-Go 1.23+ to create both ZIPs in `build/windows/`. Extract the matching ZIP
-to a permanent folder. Right-click the unsigned `.scr` and choose **Configure**,
-**Test** or **Install**. See the [Windows checks](docs/validation/windows.md)
-before distributing a build.
+Both builds require the [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
+Extract the ZIP to a folder you plan to keep. Right-click `Matrix v1.scr` and
+choose **Configure**, **Test** or **Install**. On Windows 11, look under
+**Show more options**. Select Matrix v1 in Screen Saver Settings and click **Apply**.
+
+The Windows builds are unsigned. Windows may warn you or block them.
+See the [Windows build and test instructions](docs/validation/windows.md)
+to build from source or verify a download.
 
 ## Options
 

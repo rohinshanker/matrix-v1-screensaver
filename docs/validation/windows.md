@@ -30,39 +30,60 @@ receiver and exercises the settings and both animation modes. Screenshots,
 the accessibility tree and the generated pages go to `build/windows/ui/`.
 This checks browser behaviour independently of the Windows host.
 
-## Windows 11 on Arm in a VM
+## Automated Windows checks
 
-Extract the ARM64 and x64 ZIPs into separate folders. In an Arm64 guest,
-run the checks below twice, first with the ARM64 build and then with x64
-under emulation. In Task Manager's Details tab, use **Select columns** to
-check the architecture and image path. Close the first settings window
-before switching builds. A second launch can bring the existing window
-to the front.
+[Windows screen saver](../../.github/workflows/windows.yml) runs for relevant
+pushes and pull requests, or manually from Actions. A single Linux job tests
+the renderer and builds both archives. Three Windows jobs run in parallel
+on native x64, native ARM64 and x64 under Windows 11 Arm emulation. Each
+checks the OS, test process and packaged PE architecture, verifies the
+artifact hashes and uses the installed Microsoft WebView2 runtime.
 
-Save a non-default configuration in one build and reopen it in the other.
-Both use the same Windows user profile. Use two displays to check shared
-and independent colours. Record any single-display limitation. Report these
-as VM results. Physical GPU behaviour and native Intel or AMD execution
-require separate checks.
+The native WebView2 suite exercises all sliders and switches, nine character
+sets, five colours, selection guards, Defaults, OK, Cancel and Escape. It
+checks preview movement, saves to a temporary profile and reloads from disk.
+The packaged tests run the extracted screen saver, reject invalid arguments,
+check duplicate configuration launches and look for moving crimson pixels
+after saving a non-default colour. They verify preview resizing and teardown,
+full-screen geometry, keyboard and mouse dismissal and clean exits.
+Pixels come from the saver window itself. On hosted Arm runners where
+Windows keeps WWAHost in front, the tests require Windows to record session
+input and the saver to exit. They do not assert foreground focus there.
 
-## On each Windows architecture
+The disposable runners also invoke the Windows **Install** verb. The check
+requires a visible Control Panel preview of the same executable and closes
+the dialog without applying a permanent selection. It restores the previous
+user settings. These checks do not wait for the system idle timeout.
 
-Use a Windows desktop with the WebView2 Evergreen Runtime. From the source
-tree in PowerShell, run the test executable matching the build under test.
-In a Windows 11 Arm guest run both, using `arm64` and then `x64` below.
+To verify a release download, put the ZIPs and `SHA256SUMS.txt` from the
+same release together and run `shasum -a 256 -c SHA256SUMS.txt`. On Windows
+compare `Get-FileHash .\Matrix-v1-windows-x64.zip` with the corresponding
+line. The checksums detect differences from the published files. They are
+not a code signature.
+
+## Local Windows checks
+
+On a spare Windows desktop with WebView2, run the test executable matching
+the package. For example, from the repository root in PowerShell on x64:
 
 ```powershell
 $env:MATRIX_WINDOWS_SMOKE = "1"
-.\build\windows\x64\windows.test.exe -test.v -test.timeout=60s
-Remove-Item Env:MATRIX_WINDOWS_SMOKE
+$env:MATRIX_WINDOWS_HOST = "X64"
+$env:MATRIX_WINDOWS_TARGET = "x64"
+$env:MATRIX_WINDOWS_ZIP = "build/windows/Matrix-v1-windows-x64.zip"
+.\build\windows\x64\windows.test.exe '-test.v' '-test.timeout=360s'
 ```
 
-The smoke test creates a hidden window, loads the settings and rain through
-WebView2, and saves a changed value in a temporary profile. The test needs
-no installation. It does not cover the Windows screen saver control panel.
+These settings apply to the current PowerShell session. On Windows 11 Arm,
+set the host to `ARM64`. Use `arm64` for the target, ZIP and test directory
+to run natively, or keep `x64` for emulation. Leave the desktop idle while
+the test sends a function key and a mouse movement. Installation is restricted
+to the hosted workflow.
 
-Before release, extract the matching ZIP and check the following on both
-architectures. Keep Windows sign-in and power settings unchanged.
+## Additional device checks
+
+Extract the matching ZIP to check the following on physical displays.
+Keep Windows sign-in and power settings unchanged.
 
 1. Right-click `Matrix v1.scr`, choose **Configure** and change the sliders,
    scripts, colours and toggles. Select each of the nine character sets

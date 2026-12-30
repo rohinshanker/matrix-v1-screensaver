@@ -264,12 +264,17 @@ func checkDesktop(t *testing.T, saver string) {
 			if !ok {
 				t.Fatal("cannot read session input time")
 			}
+			select {
+			case <-show.done:
+				t.Fatal("saver exited before input")
+			default:
+			}
 			sendDesktopInput(t, event)
+			show.exited(t)
 			after, ok := hostLastInput()
 			if !ok || before == after {
 				t.Fatalf("no %s input recorded by Windows", event)
 			}
-			show.exited(t)
 			t.Logf("Full-screen animation and %s dismissal passed", event)
 		})
 	}
@@ -327,7 +332,7 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 		}
 		next = time.Now().Add(200 * time.Millisecond)
 		attempt++
-		frame := sampleRain(t, hwnd, attempt > 6 || os.Getenv("RUNNER_ARCH") == "ARM64")
+		frame := sampleRain(t, hwnd)
 		count, delta := 0, 0
 		for i, pixel := range frame {
 			r, g, b := int(pixel>>16&255), int(pixel>>8&255), int(pixel&255)
@@ -339,17 +344,7 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 			}
 		}
 		if attempt == 10 || attempt == 45 {
-			nonblack := 0
-			for _, v := range frame {
-				if v&0xffffff != 0 {
-					nonblack++
-				}
-			}
-			active, _, _ := hostUser32.NewProc("GetForegroundWindow").Call()
-			root, _, _ := hostUser32.NewProc("GetAncestor").Call(hwnd, 2)
-			var class [100]uint16
-			windows.GetClassName(windows.HWND(active), &class[0], int32(len(class)))
-			t.Logf("Sample %d: nonblack=%d crimson=%d changed=%d foreground=%t, class=%s", attempt, nonblack, count, delta, active == root, windows.UTF16ToString(class[:]))
+			t.Logf("Rain sample %d: crimson=%d changed=%d", attempt, count, delta)
 		}
 		if count < 20 {
 			return false
@@ -359,7 +354,7 @@ func (s *runningSaver) motion(t *testing.T, hwnd uintptr) {
 	})
 }
 
-func sampleRain(t *testing.T, hwnd uintptr, printWindow bool) []uint32 {
+func sampleRain(t *testing.T, hwnd uintptr) []uint32 {
 	t.Helper()
 	const w, h = 160, 100
 	var bounds hostRect
@@ -389,13 +384,13 @@ func sampleRain(t *testing.T, hwnd uintptr, printWindow bool) []uint32 {
 	if old == 0 {
 		t.Fatal(err)
 	}
-	if printWindow {
-		// Ask the compositor for this window when a hosted desktop is occluded.
-		gdi.NewProc("SetViewportOrgEx").Call(dc, uintptr(bounds.Left-x), uintptr(bounds.Top-y), 0)
-		ok, _, err = hostUser32.NewProc("PrintWindow").Call(hwnd, dc, 2) // PW_RENDERFULLCONTENT
-	} else {
-		ok, _, err = gdi.NewProc("BitBlt").Call(dc, 0, 0, w, h, screen, uintptr(x), uintptr(y), 0x40cc0020)
+	// Ask only the saver window for pixels, even on an occluded desktop.
+	moved, _, err := gdi.NewProc("SetViewportOrgEx").Call(dc, uintptr(bounds.Left-x), uintptr(bounds.Top-y), 0)
+	if moved == 0 {
+		selectObject.Call(dc, old)
+		t.Fatal(err)
 	}
+	ok, _, err = hostUser32.NewProc("PrintWindow").Call(hwnd, dc, 2) // PW_RENDERFULLCONTENT
 	selectObject.Call(dc, old)
 	if ok == 0 {
 		t.Fatalf("copy rain pixels: %v", err)
