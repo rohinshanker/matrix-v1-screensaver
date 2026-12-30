@@ -1,4 +1,4 @@
-Matrix v1 for Windows 1.0
+Matrix v1 for Windows 1.2
 
 Choose x64 for 64-bit Intel and AMD PCs or ARM64 for Windows on Arm.
 The saver needs the Microsoft Edge WebView2 Evergreen Runtime.

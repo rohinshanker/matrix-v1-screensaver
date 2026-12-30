@@ -64,13 +64,13 @@ async function check(page, dir, [settings, show, preview]) {
   await page.getByLabel('Same colour on each screen').check();
   await page.getByLabel('Green', {exact:true}).click();
   assert(await page.getByLabel('Green', {exact:true}).isChecked(), 'empty colour selection');
-  await page.getByLabel('Violet').check();
+  await page.getByLabel('Ultraviolet', {exact:true}).check();
   await page.getByLabel('Green', {exact:true}).uncheck();
   for (const box of await page.locator('#scripts input').all()) await box.click();
   assert(await page.locator('#scripts :checked').count() === 1, 'empty character selection');
   await page.waitForTimeout(250);
   const live = await waitForRain();
-  assert(live.colour === '#b06cff' && live.size === 56 && live.glow === 150 && live.speed === 300 &&
+  assert(live.colour === '#ff4fa3' && live.size === 56 && live.glow === 150 && live.speed === 300 &&
          live.mirror === false && live.scripts.join() === 'hebrew', 'preview out of sync');
   await shot('settings-custom');
   await page.getByRole('button', {name:'OK',exact:true}).click();
@@ -84,7 +84,7 @@ async function check(page, dir, [settings, show, preview]) {
   const events = await page.evaluate(() => window.messages);
   const [custom, minimum] = events.slice(0,2).map(value => JSON.parse(value.slice(5)));
   assert(events.length === 4 && events[0].startsWith('save:') && custom.sameColour && !custom.mirror &&
-    custom.colours.join() === 'violet' && custom.scripts.join() === 'hebrew' && custom.size === 56 &&
+    custom.colours.join() === 'pink' && custom.scripts.join() === 'hebrew' && custom.size === 56 &&
     minimum.mirror && minimum.scripts.length === 9 && minimum.glow === 0 && minimum.speed === 25 &&
     minimum.size === 8 && events[2] === 'cancel' && events[3] === 'cancel', 'settings bridge');
   const tree = await page.locator('body').ariaSnapshot();

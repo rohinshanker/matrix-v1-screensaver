@@ -423,7 +423,8 @@ static void CheckSettings(Class saver) {
   }
   Check(values.count == names.count, @"Two palette names share a colour");
   Check([[saver matrixHexForColour:@"pink"] isEqual:@"#ff4fa3"] &&
-            [[saver matrixTitleForColour:@"pink"] isEqual:@"Pink"], @"Wrong pink swatch");
+            [[saver matrixTitleForColour:@"pink"] isEqual:@"Ultraviolet"],
+        @"Wrong Ultraviolet swatch");
   Check(![saver matrixHexForColour:@"unknown"] && ![saver matrixTitleForColour:@"unknown"],
         @"Unknown colours have no value");
   Store(@{});

@@ -120,7 +120,7 @@ func TestWebView2Settings(t *testing.T) {
 	defer hostKillTimer.Call(hwnd, timer)
 
 	want := Settings{Size: 37, Glow: 75, Speed: 175, Mirror: false, SameColour: true,
-		Scripts: []string{"hebrew"}, Colours: []string{"violet"}}
+		Scripts: []string{"hebrew"}, Colours: []string{"pink"}}
 	for phase = 0; phase < 3; phase++ {
 		done, failure, progress, bridgeMessage = false, "", "waiting for settings document", ""
 		bridgeCalls, closes = 0, 0

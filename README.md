@@ -8,8 +8,8 @@ Try the [live preview](https://rohinshanker.github.io/matrix-v1-screensaver/) to
 
 | Operating system | Processor | Download |
 | --- | --- | --- |
-| Windows | 64-bit Intel or AMD | [Windows x64 ZIP](https://github.com/rohinshanker/matrix-v1-screensaver/releases/download/windows-v1.0/Matrix-v1-windows-x64.zip) |
-| Windows | Arm, including Snapdragon | [Windows ARM64 ZIP](https://github.com/rohinshanker/matrix-v1-screensaver/releases/download/windows-v1.0/Matrix-v1-windows-arm64.zip) |
+| Windows | 64-bit Intel or AMD | [Windows x64 ZIP](https://github.com/rohinshanker/matrix-v1-screensaver/releases/latest/download/Matrix-v1-windows-x64.zip) |
+| Windows | Arm, including Snapdragon | [Windows ARM64 ZIP](https://github.com/rohinshanker/matrix-v1-screensaver/releases/latest/download/Matrix-v1-windows-arm64.zip) |
 | macOS 12 or newer | Apple silicon (M1 and later) | [macOS Apple silicon ZIP](https://github.com/rohinshanker/matrix-v1-screensaver/releases/latest/download/Matrix-v1-apple-silicon.zip) |
 | macOS 12 or newer | Intel | [macOS Intel ZIP](https://github.com/rohinshanker/matrix-v1-screensaver/releases/latest/download/Matrix-v1-intel.zip) |
 
@@ -48,7 +48,7 @@ choose **Settings** in Screen Saver Settings.
 | Glow | 0 to 150% | 100% |
 | Speed | 25 to 300% | 100% (ten rows a second) |
 | Characters | any of the nine character sets | all nine |
-| Colours | any of green, amber, ice blue, crimson, violet, pink | green |
+| Colours | any of green, amber, ice blue, crimson, violet, ultraviolet | green |
 | Same colour on each screen | on or off | off |
 | Mirror characters | on or off | on |
 

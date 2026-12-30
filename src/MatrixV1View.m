@@ -349,7 +349,7 @@ static NSTextField *Label(NSString *text) {
 + (NSString *)matrixTitleForColour:(NSString *)name {
   return @{
     @"green": @"Green", @"amber": @"Amber", @"ice": @"Ice blue", @"crimson": @"Crimson",
-    @"violet": @"Violet", @"pink": @"Pink",
+    @"violet": @"Violet", @"pink": @"Ultraviolet",
   }[name];
 }
 

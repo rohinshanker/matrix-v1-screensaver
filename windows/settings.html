@@ -117,7 +117,7 @@ for (const [id, name, min, max, step] of ranges) {
 function choices(group, ids) {
   for (const id of ids) {
     const label = document.createElement('label');
-    const name = id === 'ice' ? 'Ice blue' : id[0].toUpperCase() + id.slice(1);
+    const name = {ice: 'Ice blue', pink: 'Ultraviolet'}[id] ?? id[0].toUpperCase() + id.slice(1);
     label.dataset.part = name;
     label.append(Object.assign(document.createElement('input'), {type: 'checkbox', value: id}));
     if (group === 'colours') {

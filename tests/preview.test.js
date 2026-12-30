@@ -121,10 +121,11 @@ test('the default look is size 8, glow 100, speed 100, green, mirror on', () => 
   assert.match(tagWithId('mirror'), /type="checkbox"[^>]*\schecked>/);
   const colour = markup.match(/<select id="colour">([\s\S]*?)<\/select>/)[1];
   const options = [...colour.matchAll(/<option value="([a-z]+)"( selected)?>/g)];
-  assert.deepEqual(options.map(match => match[1]), ['green', 'amber', 'ice', 'crimson', 'violet', 'pink']);
+  assert.deepEqual(options.map(match => match[1]), ['green', 'amber', 'ice', 'crimson', 'violet', 'ultraviolet']);
   assert.deepEqual(options.filter(match => match[2]).map(match => match[1]), ['green']);
   assert.match(script, /green: '#00ff00'/);
-  assert.match(script, /pink: '#ff4fa3'/);
+  assert.match(colour, /<option value="ultraviolet">Ultraviolet<\/option>/);
+  assert.match(script, /ultraviolet: '#ff4fa3'/);
 });
 
 test('the controls, pause, preview and status bar are present', () => {
