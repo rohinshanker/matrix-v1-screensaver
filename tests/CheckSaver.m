@@ -359,7 +359,7 @@ static void CheckSettings(Class saver) {
 
   NSDictionary *stored = read(@{
     MatrixV1GlyphSizeKey: @20.4, MatrixV1GlowKey: @63, MatrixV1SpeedKey: @260,
-    MatrixV1MirrorKey: @0, MatrixV1ColoursKey: @[@"violet", @"amber", @"amber", @"pink", @7],
+    MatrixV1MirrorKey: @0, MatrixV1ColoursKey: @[@"violet", @"amber", @"amber", @"unknown", @7],
     MatrixV1SameColourKey: @1,
   });
   NSDictionary *expected = @{
@@ -394,7 +394,7 @@ static void CheckSettings(Class saver) {
          @{MatrixV1GlyphSizeKey: @"20", MatrixV1GlowKey: @[], MatrixV1SpeedKey: NSDate.date,
            MatrixV1MirrorKey: @"no", MatrixV1ColoursKey: @"amber", MatrixV1SameColourKey: @"yes"},
          @{MatrixV1GlyphSizeKey: @(NAN), MatrixV1ColoursKey: @[]},
-         @{MatrixV1ColoursKey: @[@"pink", @"Green"]},
+         @{MatrixV1ColoursKey: @[@"unknown", @"Green"]},
        ]) {
     Check([read(bad) isEqual:fallback], @"Unusable stored values must fall back");
   }
@@ -407,7 +407,8 @@ static void CheckSettings(Class saver) {
               [MatrixV1CharactersKey] isEqual:@[@"latin", @"hebrew"]],
         @"Character selections must be filtered and canonically ordered");
   NSArray<NSString *> *names = [saver matrixColourNames];
-  Check([names isEqual:@[@"green", @"amber", @"ice", @"crimson", @"violet"]], @"Wrong palette");
+  Check([names isEqual:@[@"green", @"amber", @"ice", @"crimson", @"violet", @"pink"]],
+        @"Wrong palette");
   NSRegularExpression *hex = [NSRegularExpression regularExpressionWithPattern:@"^#[0-9a-f]{6}$"
                                                                        options:0
                                                                          error:NULL];
@@ -421,7 +422,9 @@ static void CheckSettings(Class saver) {
     [values addObject:value];
   }
   Check(values.count == names.count, @"Two palette names share a colour");
-  Check(![saver matrixHexForColour:@"pink"] && ![saver matrixTitleForColour:@"pink"],
+  Check([[saver matrixHexForColour:@"pink"] isEqual:@"#ff4fa3"] &&
+            [[saver matrixTitleForColour:@"pink"] isEqual:@"Pink"], @"Wrong pink swatch");
+  Check(![saver matrixHexForColour:@"unknown"] && ![saver matrixTitleForColour:@"unknown"],
         @"Unknown colours have no value");
   Store(@{});
   NSLog(@"Settings passed");
@@ -712,6 +715,10 @@ static void CheckLook(Class probe) {
   Check(!view.isAnimating && !view.subviews.count, @"Saved options started a stopped copy");
   Start(view);
   CheckPage(Web(view), @"violet");
+  changed[MatrixV1ColoursKey] = @[@"pink"];
+  Store(changed);
+  Start(view);
+  CheckPage(Web(view), @"pink");
   CloseWindows();
   Store(@{});
   NSLog(@"Look settings passed");
@@ -908,8 +915,8 @@ static void CheckSameColour(Class probe) {
   NSArray<MatrixV1View *> *all =
       [displays arrayByAddingObjectsFromArray:@[MakeCopy(probe, small, NO, @1), roamer]];
 
-  // Every showing picks its colour afresh. Five colours leave eight showings
-  // alike once in 78,125 runs.
+  // Every showing picks its colour afresh. Six colours leave eight showings
+  // alike once in 279,936 runs.
   Store(together);
   NSMutableSet<NSString *> *shown = [NSMutableSet set];
   for (int round = 0; round < 8; round++) {
@@ -1173,7 +1180,7 @@ static void CheckSheetLayout(NSWindow *sheet) {
   [content layoutSubtreeIfNeeded];
   NSMutableArray<NSView *> *leaves = [NSMutableArray array];
   Leaves(content, leaves);
-  Check(leaves.count == 3 + 3 + 3 + 1 + 5 + 1 + 1 + 1 + 3 + 10, @"Unexpected number of controls");
+  Check(leaves.count == 3 + 3 + 3 + 1 + 6 + 1 + 1 + 1 + 3 + 10, @"Unexpected number of controls");
   NSArray<NSString *> *titles = @[
     @"Latin A–Z", @"Digits, symbols", @"Katakana", @"Cyrillic", @"Greek", @"Kanji",
     @"Hangul", @"Devanagari", @"Hebrew",

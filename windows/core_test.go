@@ -314,7 +314,7 @@ func TestDisplayColours(t *testing.T) {
 				}
 			}
 			for _, hex := range colourHexes {
-				if counts[hex] < count/5 || counts[hex] > (count+4)/5 {
+				if n := len(colourIDs); counts[hex] < count/n || counts[hex] > (count+n-1)/n {
 					t.Fatal("unbalanced colours")
 				}
 			}

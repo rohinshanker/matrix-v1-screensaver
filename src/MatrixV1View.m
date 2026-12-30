@@ -343,20 +343,20 @@ static NSTextField *Label(NSString *text) {
 }
 
 + (NSArray<NSString *> *)matrixColourNames {
-  return @[@"green", @"amber", @"ice", @"crimson", @"violet"];
+  return @[@"green", @"amber", @"ice", @"crimson", @"violet", @"pink"];
 }
 
 + (NSString *)matrixTitleForColour:(NSString *)name {
   return @{
     @"green": @"Green", @"amber": @"Amber", @"ice": @"Ice blue", @"crimson": @"Crimson",
-    @"violet": @"Violet",
+    @"violet": @"Violet", @"pink": @"Pink",
   }[name];
 }
 
 + (NSString *)matrixHexForColour:(NSString *)name {
   return @{
     @"green": @"#00ff00", @"amber": @"#ffb000", @"ice": @"#59c8ff", @"crimson": @"#ff3030",
-    @"violet": @"#b06cff",
+    @"violet": @"#b06cff", @"pink": @"#ff4fa3",
   }[name];
 }
 

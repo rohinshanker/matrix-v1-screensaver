@@ -193,8 +193,8 @@ const webViewSettingsSuite = `async function(test) {
   const get = id => document.getElementById(id);
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
   const scripts = ['latin','digits','katakana','cyrillic','greek','kanji','hangul','devanagari','hebrew'];
-  const colours = ['green','amber','ice','crimson','violet'];
-  const hex = {green:'#00ff00', amber:'#ffb000', ice:'#59c8ff', crimson:'#ff3030', violet:'#b06cff'};
+  const colours = ['green','amber','ice','crimson','violet','pink'];
+  const hex = {green:'#00ff00', amber:'#ffb000', ice:'#59c8ff', crimson:'#ff3030', violet:'#b06cff', pink:'#ff4fa3'};
   const defaults = {size:8, glow:100, speed:100, mirror:true, sameColour:false, scripts, colours:['green']};
   let label = 'initial settings';
   const same = (actual, expected, where) => {
@@ -249,7 +249,7 @@ const webViewSettingsSuite = `async function(test) {
   };
   try {
     check(JSON.stringify(Array.from(get('scripts').querySelectorAll('input'), e=>e.value)) === JSON.stringify(scripts), 'nine script choices');
-    check(JSON.stringify(Array.from(get('colours').querySelectorAll('input'), e=>e.value)) === JSON.stringify(colours), 'five colour choices');
+    check(JSON.stringify(Array.from(get('colours').querySelectorAll('input'), e=>e.value)) === JSON.stringify(colours), 'six colour choices');
     await verify(test.initial);
     if (test.phase > 0) {
       // A real reload has populated every control and preview from saved data.

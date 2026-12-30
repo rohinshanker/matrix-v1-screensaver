@@ -40,7 +40,7 @@ checks the OS, test process and packaged PE architecture, verifies the
 artifact hashes and uses the installed Microsoft WebView2 runtime.
 
 The native WebView2 suite exercises all sliders and switches, nine character
-sets, five colours, selection guards, Defaults, OK, Cancel and Escape. It
+sets, six colours, selection guards, Defaults, OK, Cancel and Escape. It
 checks preview movement, saves to a temporary profile and reloads from disk.
 The packaged tests run the extracted screen saver, reject invalid arguments,
 check duplicate configuration launches and look for moving crimson pixels
@@ -87,7 +87,7 @@ Keep Windows sign-in and power settings unchanged.
 
 1. Right-click `Matrix v1.scr`, choose **Configure** and change the sliders,
    scripts, colours and toggles. Select each of the nine character sets
-   alone and try each of the five colours. Inspect the moving preview for
+   alone and try each of the six colours. Inspect the moving preview for
    missing glyphs, replacement boxes and incorrect colours. Check
    Cancel, Escape, Defaults and OK, then reopen to verify persistence. Opening
    Configure twice should bring forward the existing window.

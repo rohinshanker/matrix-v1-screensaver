@@ -91,8 +91,8 @@ type Settings struct {
 }
 
 var scriptIDs = []string{"latin", "digits", "katakana", "cyrillic", "greek", "kanji", "hangul", "devanagari", "hebrew"}
-var colourIDs = []string{"green", "amber", "ice", "crimson", "violet"}
-var colourHexes = []string{"#00ff00", "#ffb000", "#59c8ff", "#ff3030", "#b06cff"}
+var colourIDs = []string{"green", "amber", "ice", "crimson", "violet", "pink"}
+var colourHexes = []string{"#00ff00", "#ffb000", "#59c8ff", "#ff3030", "#b06cff", "#ff4fa3"}
 
 func defaultSettings() Settings {
 	return Settings{
@@ -307,7 +307,7 @@ func flushSettings(file settingsTempFile, data []byte) error {
 }
 
 // displayColours chooses without replacement in each round, so display counts
-// per selected colour differ by at most one, including on more than five screens.
+// per selected colour differ by at most one, even with more screens than colours.
 func displayColours(settings Settings, count int) []string {
 	if count <= 0 {
 		return nil

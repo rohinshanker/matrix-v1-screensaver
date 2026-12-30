@@ -48,7 +48,7 @@ choose **Settings** in Screen Saver Settings.
 | Glow | 0 to 150% | 100% |
 | Speed | 25 to 300% | 100% (ten rows a second) |
 | Characters | any of the nine character sets | all nine |
-| Colours | any of green, amber, ice blue, crimson, violet | green |
+| Colours | any of green, amber, ice blue, crimson, violet, pink | green |
 | Same colour on each screen | on or off | off |
 | Mirror characters | on or off | on |
 

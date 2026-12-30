@@ -88,13 +88,13 @@ async function check(page, dir, [settings, show, preview]) {
     minimum.mirror && minimum.scripts.length === 9 && minimum.glow === 0 && minimum.speed === 25 &&
     minimum.size === 8 && events[2] === 'cancel' && events[3] === 'cancel', 'settings bridge');
   const tree = await page.locator('body').ariaSnapshot();
-  assert((tree.match(/checkbox "/g) || []).length === 16, 'accessible checkbox count');
+  assert((tree.match(/checkbox "/g) || []).length === 17, 'accessible checkbox count');
   // Check live settings and save messages. Save each script alone for visual inspection.
   await page.locator('#defaults').click();
   const scripts = ['latin','digits','katakana','cyrillic','greek','kanji','hangul','devanagari','hebrew'];
   const palette = [
     ['green','#00ff00'], ['amber','#ffb000'], ['ice','#59c8ff'],
-    ['crimson','#ff3030'], ['violet','#b06cff'],
+    ['crimson','#ff3030'], ['violet','#b06cff'], ['pink','#ff4fa3'],
   ];
   const selectOnly = async (group, value) => {
     await page.locator('#' + group + ' input[value="' + value + '"]').check();
