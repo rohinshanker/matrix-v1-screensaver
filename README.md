@@ -2,15 +2,20 @@
 
 A screen saver for macOS and Windows inspired by Jahobr's [digital rain animation](https://commons.wikimedia.org/wiki/File:Digital_rain_animation_medium_letters_shine.gif)
 
-the [github page](https://rohinshanker.github.io/matrix-v1-screensaver/) has a live preview with available customizations. 
+Try the [live preview](https://rohinshanker.github.io/matrix-v1-screensaver/) to explore the customization options.
 
-## download links
+## Download links
 
-For macOS 12 or newer:
+| Operating system | Processor | Download |
+| --- | --- | --- |
+| Windows | 64-bit Intel or AMD | [Windows x64 ZIP](https://github.com/rohinshanker/matrix-v1-screensaver/releases/download/windows-v1.0/Matrix-v1-windows-x64.zip) |
+| Windows | Arm, including Snapdragon | [Windows ARM64 ZIP](https://github.com/rohinshanker/matrix-v1-screensaver/releases/download/windows-v1.0/Matrix-v1-windows-arm64.zip) |
+| macOS 12 or newer | Apple silicon (M1 and later) | [macOS Apple silicon ZIP](https://github.com/rohinshanker/matrix-v1-screensaver/releases/latest/download/Matrix-v1-apple-silicon.zip) |
+| macOS 12 or newer | Intel | [macOS Intel ZIP](https://github.com/rohinshanker/matrix-v1-screensaver/releases/latest/download/Matrix-v1-intel.zip) |
 
-- [Matrix v1 for Apple silicon](https://github.com/rohinshanker/matrix-v1-screensaver/releases/latest/download/Matrix-v1-apple-silicon.zip)
-  (M1 and later)
-- [Matrix v1 for Intel](https://github.com/rohinshanker/matrix-v1-screensaver/releases/latest/download/Matrix-v1-intel.zip)
+## Installation
+
+### macOS
 
 Unzip, double-click `Matrix v1.saver` and let System Settings install it. The
 builds are signed ad hoc and not notarised by Apple, so macOS may refuse to
@@ -21,10 +26,7 @@ Privacy & Security, "Open Anyway", or clear the download flag yourself:
 xattr -dr com.apple.quarantine ~/Library/Screen\ Savers/Matrix\ v1.saver
 ```
 
-## Windows
-
-- [Matrix v1 for x64](https://github.com/rohinshanker/matrix-v1-screensaver/releases/download/windows-v1.0/Matrix-v1-windows-x64.zip) for 64-bit Intel and AMD PCs
-- [Matrix v1 for ARM64](https://github.com/rohinshanker/matrix-v1-screensaver/releases/download/windows-v1.0/Matrix-v1-windows-arm64.zip) for Windows on Arm
+### Windows
 
 Both builds require the [Microsoft Edge WebView2 Evergreen Runtime](https://developer.microsoft.com/microsoft-edge/webview2/).
 Extract the ZIP to a folder you plan to keep. Right-click `Matrix v1.scr` and
